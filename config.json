@@ -1,0 +1,30 @@
+{
+  "formatVersion": 1,
+  "menu": {
+    "shipping": {
+      "label": "Config.shipping",
+      "formFields": {
+        "shipping.write": {
+          "type": "checkBox",
+          "label": "Config.write",
+          "options": {"defaultValue": false, "tooltip": "Config.writeTip"}
+        },
+        "shipping.packageId": {
+          "type": "inputNumber",
+          "label": "Config.packageId",
+          "options": {"defaultValue": 0, "tooltip": "Config.packageIdTip"}
+        },
+        "shipping.maxGrams": {
+          "type": "inputNumber",
+          "label": "Config.maxGrams",
+          "options": {"defaultValue": 30000, "tooltip": "Config.maxGramsTip"}
+        },
+        "shipping.limit": {
+          "type": "inputNumber",
+          "label": "Config.limit",
+          "options": {"defaultValue": 100, "tooltip": "Config.limitTip"}
+        }
+      }
+    }
+  }
+}
