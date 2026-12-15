@@ -85,20 +85,13 @@ class PackedBundle
             $p = $packages[$key];
             // 1.1.0 reserved destinations with the planned weight before adding any items.
             // Only a full matching preset may be replaced by the actual contents.
-            if ($p['extraWeight'] > 0 && $p['goods'] === 0 && (int) ($p['itemsWeight'] ?? 0) === 0) {
-                foreach ([(int) $p['weight'], $p['extraWeight']] as $grams) {
-                    if ($grams % $unit !== 0) {
-                        continue;
-                    }
-                    $pos = array_search((int) ($grams / $unit), $remaining, true);
-                    if ($pos !== false) {
-                        $weightPlan->check($grams, $p['tare'], $max, 'Zielpaket ' . $key);
-                        $presets[$key] = $p['extraWeight'];
-                        $moves[$key] = $remaining[$pos];
-                        unset($remaining[$pos]);
-                        continue 2;
-                    }
-                }
+            $pos = $weightPlan->preset($p, $remaining, $unit);
+            if ($pos !== null) {
+                $weightPlan->check($remaining[$pos] * $unit, $p['tare'], $max, 'Zielpaket ' . $key);
+                $presets[$key] = $p['extraWeight'];
+                $moves[$key] = $remaining[$pos];
+                unset($remaining[$pos]);
+                continue;
             }
             // An empty parcel's starting weight does not determine its capacity.
             $offsets[$key] = $p['offset'];

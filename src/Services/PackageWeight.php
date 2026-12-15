@@ -37,6 +37,24 @@ class PackageWeight
         return $p;
     }
 
+    /** A prefilled empty destination can store the full target weight as a correction. */
+    public function preset(array $package, array $remaining, int $unit = 1): ?int
+    {
+        if (($package['items'] ?? null) !== [] || $package['extraWeight'] <= 0
+            || $package['goods'] !== 0 || (int) ($package['itemsWeight'] ?? 0) !== 0) {
+            return null;
+        }
+        foreach ([(int) $package['weight'], $package['extraWeight']] as $grams) {
+            if ($grams % $unit === 0) {
+                $pos = array_search((int) ($grams / $unit), $remaining, true);
+                if ($pos !== false) {
+                    return $pos;
+                }
+            }
+        }
+        return null;
+    }
+
     public function check(int $goods, int $offset, int $max, string $label): int
     {
         $gross = $goods + $offset;

@@ -6,7 +6,7 @@ use Plenty\Modules\Item\Variation\Contracts\VariationRepositoryContract;
 
 class PackagePlanner
 {
-    /** Return one gross weight per parcel, in grams. Cache lives for a single Flow invocation. */
+    /** Plan weights and retain the originating order lines for packed mixed orders. Cache lives for a single Flow invocation. */
     public function plan(array $order, $grams, $limit, array &$cache): array
     {
         if (empty($order['orderItems']) || !is_array($order['orderItems'])) {
@@ -37,7 +37,9 @@ class PackagePlanner
             throw new \RuntimeException('Paketlimit darf höchstens 500 betragen.');
         }
 
+        $mixed = false;
         $heads = [];
+        $componentIds = [];
         $children = [];
         $lines = [];
         $needed = [];
@@ -62,6 +64,7 @@ class PackagePlanner
                 }
                 $head = array_keys($links)[0];
                 $children[$head][] = $item;
+                $componentIds[(int) ($item['itemVariationId'] ?? 0)] = true;
                 continue;
             }
             if ($type !== 1 && $type !== 2) {
@@ -72,6 +75,8 @@ class PackagePlanner
             }
             if ($type === 2) {
                 $heads[$id] = true;
+            } else {
+                $mixed = true;
             }
             $variation = $this->integer($item['itemVariationId'] ?? null, 'Variante an Position ' . $id, 1);
             $needed[$variation] = true;
@@ -81,6 +86,7 @@ class PackagePlanner
             throw new \RuntimeException('Bundle-Kopf und Bestandteile sind nicht vollständig verknüpft.');
         }
 
+        $mixed = $mixed || (count($heads) > 1 && count($componentIds) > 1);
         $this->loadVariations($needed, $cache);
         $fallback = [];
         foreach ($children as $id => $parts) {
@@ -94,7 +100,9 @@ class PackagePlanner
         $this->loadVariations($fallback, $cache);
 
         $weights = [];
+        $groups = [];
         $pooled = 0;
+        $pooledIds = [];
         foreach ($lines as $id => $item) {
             $vid = (int) $item['itemVariationId'];
             $v = $cache[$vid];
@@ -116,7 +124,13 @@ class PackagePlanner
                 $gross = round($sum / $qty, 6);
             }
             $gross = $this->integer($gross, 'Bruttogewicht in g der Variante ' . $vid, 1);
+            if ($mixed) {
+                // A component contributes physical stock only through its parent.
+                $groups[] = ['id' => $id, 'rows' => $children[$id] ?? [$item],
+                    'grams' => $gross * $qty, 'first' => count($weights), 'count' => $units * $qty];
+            }
             if ($units === 0) {
+                $pooledIds[] = $id;
                 $pooled += $gross * $qty;
                 continue;
             }
@@ -143,7 +157,7 @@ class PackagePlanner
             }
             $weights[] = $pooled;
         }
-        return $weights;
+        return ['weights' => $weights, 'groups' => $groups, 'pooled' => $pooledIds];
     }
 
     private function integer($value, string $field, int $min): int

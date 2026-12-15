@@ -1,4 +1,4 @@
-# BundlePackFlow 1.2.1
+# BundlePackFlow 1.3.0
 
 **PlentyONE Flow → Versandpakete aus Bundle-Köpfen setzen**
 
@@ -25,6 +25,21 @@ Die Aktion bereitet die Versandpakete direkt am Auftrag vor. Das Versand-Center 
 | 1 × 60 kg und 2 × 5 kg | 2 und 1 | 60.000 g und 5.000 g | 2 × 30 kg und 2 × 5 kg |
 
 Für getrennte 5-kg-Pakete am **5-kg-Bundle** eine **1** eintragen. 0 bedeutet Sammelpaket. Ein separat verkaufter 1-kg-Artikel ohne Bundle-Bezug löst die Aktion allein nicht aus. Ein individueller Versandwunsch in einem Freitext wird nicht ausgewertet.
+
+## Mischaufträge ab 1.3.0
+
+Für die Paketanzahl zählen nur Einzelartikel und Bundle-Köpfe. Alle Positionen mit **Packstück (Anzahl) = 0** kommen gemeinsam in genau ein Sammelpaket. Dieses Paket entfällt, wenn es keine solchen Positionen gibt. Bei positiven Werten zählt die Packstückzahl je bestellter Einheit. Der Wert am Paketbestandteil wird ignoriert.
+
+| Position | Packstücke | Ergebnis bei jeweils einem gekauften Artikel |
+|---|---:|---|
+| Artikel 1 und 2 | jeweils 0 | 1 gemeinsames Paket |
+| Artikel 3, Bundle-Kopf | 2 | 2 Pakete |
+| Artikel 4, Bestandteil von Artikel 3 | 0 | Inhalt der beiden Bundle-Pakete, kein zusätzliches Paket |
+| Artikel 5 | 1 | 1 eigenes Paket |
+
+Das ergibt **vier Pakete**. Im Prüflauf nennt die Flow-Historie die Auftragspositions-IDs im Sammelpaket. Bei Übergewicht stoppt die Aktion, ohne das Sammelpaket eigenmächtig aufzuteilen.
+
+Bei bereits zugeordneten Artikeln muss **Offene Paketinhalte aufteilen** aktiviert sein. Die Aktion vergleicht vorhandene Inhalte je Variante mit den vollständigen Auftragsmengen. Sie behält passende Pakete, verschiebt ganze Inhaltspositionen oder verteilt Teilmengen auf die vorgesehenen Pakete. Eine Variante, die zusätzlich zum Bundle einzeln bestellt wurde, zählt mit der separat bestellten Menge nach ihrer eigenen Packstückregel. Ohne vorhandene Inhaltspositionen erstellt die Aktion wie bisher die Paketdatensätze nach Gewicht. Aufträge ohne Bundle bleiben unverändert.
 
 ## Einstellungen
 
@@ -73,17 +88,17 @@ Vor der ersten Verwendung den Prüflauf ausführen und die Paketgewichte mit dem
 Vorhandene Pakete **nicht vorab leeren oder löschen**. Die Option **Offene Paketinhalte aufteilen** ist für einen Prozess vor dem physischen Packen vorgesehen. Ein offener Paketdatensatz kann auch von Hand befüllt worden sein. Das Plugin kann diesen Fall nicht von einer automatischen Zuordnung unterscheiden.
 
 1. Schreibmodus ausschalten und den Flow auf einen Testauftrag eingrenzen. Im Verlauf Variante, Gesamtmenge, Zielmengen und die ID des Ursprungspakets prüfen.
-2. Die bestehende Menge muss vollständig zum Auftrag gehören. Alle realen Warenpositionen müssen aus Bundles mit derselben Bestandteilvariante bestehen. Pro befülltem Paket ist eine Inhaltsposition zulässig. Die geplanten Gewichte müssen sich auf ganze Stücke verteilen lassen. Bei einer Abweichung die Paketinhaltsliste prüfen.
+2. Die bestehende Menge muss vollständig zum Auftrag gehören. Bei Mischaufträgen sind mehrere Varianten pro Paket zulässig. Pro Variante und Paket ist eine eindeutige Inhaltsposition erforderlich. Für eine aufzuteilende Variante darf nach Abzug passender Zuordnungen nur ein Ursprungspaket übrig bleiben. Die geplanten Gewichte müssen sich auf ganze Stücke verteilen lassen. Bei einer Abweichung die Paketinhaltsliste prüfen.
 3. Im Testsystem **Offene Paketinhalte aufteilen** und den Schreibmodus einschalten. Die automatische Versandanmeldung während des Tests aussetzen.
 4. Bei 40 Einheiten zu je 1 kg und einem Kopf mit zwei Packstücken bleiben 30 im ursprünglichen Paket. 10 gehen ins zweite Paket. Bei acht 5-kg-Köpfen mit jeweils einem Packstück entstehen acht Pakete zu je fünf Stück. Nach einem zweiten Lauf müssen IDs, Mengen und Gewichte unverändert sein.
 
-Die Aktion legt zunächst fehlende Zielpakete an und prüft den Paketinhalt erneut. Sie reduziert dann die zugeordnete Menge im Ursprungspaket jeweils um die Menge für ein Zielpaket und weist diese dort zu. Bereits passende Pakete bleiben bestehen. Die Kontrolle prüft die Inhaltsmengen und Gewichte je Paket. Bei einer Störung wird vor jeder möglichen Rückbuchung die aktuelle Zuordnung gelesen. Nur eindeutig fehlende Mengen werden dem Ursprungspaket wieder zugeordnet. Leere Zielpakete können bestehen bleiben. Bei einem Fehler immer zuerst die Paketmengen im Versand-Center kontrollieren. Die einzelnen Schritte sind keine gemeinsame Transaktion.
+Die Aktion legt zunächst fehlende Zielpakete an und prüft den Paketinhalt erneut. Bei Teilmengen reduziert sie die zugeordnete Menge im Ursprungspaket jeweils um die Menge für ein Zielpaket und weist diese dort zu. Bereits passende Pakete bleiben bestehen. Die Kontrolle prüft die Inhaltsmengen und Gewichte je Paket. Bei einer Störung wird vor jeder möglichen Rückbuchung die aktuelle Zuordnung gelesen. Nur eindeutig fehlende Mengen werden dem Ursprungspaket wieder zugeordnet. Leere Zielpakete können bestehen bleiben. Bei einem Fehler immer zuerst die Paketmengen im Versand-Center kontrollieren. Die einzelnen Schritte sind keine gemeinsame Transaktion.
 
 ## Schutz und Fehlerbehandlung
 
 Nur Kundenaufträge ohne untergeordnete Lieferaufträge sowie Lieferaufträge mit vollständigem Bundle-Bezug werden für Bundle-Änderungen akzeptiert. Aufträge mit Abschluss- oder Löschdatum werden angehalten. Den Flow auf versandbereite Aufträge beschränken, insbesondere stornierte Aufträge und konkurrierende Versandabläufe ausschließen.
 
-Ein einzelnes offenes, unbefülltes Paket kann ein neues Gewicht erhalten. Das gilt auch bei zuvor manuell eingetragenem Gewicht. Fehlende Pakete werden ergänzt. Passende Pakete bleiben erhalten. Es gibt keine Löschfunktion. Überzählige Pakete, mehrere ausschließlich leere Pakete mit unpassenden Gewichten, geschlossene Pakete, Paletten, Sendungsnummern und vorhandene Labeldaten führen zum Stopp. Im Schreibmodus bleiben Pakete mit Inhalt ohne aktivierte Aufteilungsoption gesperrt. Die Option greift ausschließlich bei bereits vorhandenen Inhalten.
+Ein einzelnes offenes, unbefülltes Paket kann ein neues Gewicht erhalten. Das gilt auch bei zuvor manuell eingetragenem Gewicht. Fehlende Pakete werden ergänzt. Passende Pakete bleiben erhalten. Es gibt keine Löschfunktion. Überzählige Pakete, mehrere abweichende leere Pakete ohne eindeutige Zuordnung, geschlossene Pakete, Paletten, Sendungsnummern und vorhandene Labeldaten führen zum Stopp. Im Schreibmodus bleiben Pakete mit Inhalt ohne aktivierte Aufteilungsoption gesperrt. Die Option greift ausschließlich bei bereits vorhandenen Inhalten.
 
 Nach dem Schreiben gleicht die Aktion IDs, Anzahl und Gewichte erneut ab. Bei Fehlern den Eintrag in der Flow-Historie und das Versand-Center prüfen. Der betroffene Auftrag wird nicht weitergereicht. Einzelne Schreibvorgänge können bereits gespeichert sein. Ein erneuter Lauf kann fehlende Pakete ergänzen. Gleichzeitige Ausführungen für denselben Auftrag vermeiden. Die Schnittstelle stellt für diese Folge von Einzeloperationen keine hier verwendete Transaktion oder Sperre bereit.
 

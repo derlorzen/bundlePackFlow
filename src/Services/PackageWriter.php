@@ -10,12 +10,16 @@ class PackageWriter
 {
     private $templates = null;
 
-    public function apply(int $id, array $weights, $configured, bool $write, array $order, bool $split, int $max): string
+    public function apply(int $id, array $plan, $configured, bool $write, array $order, bool $split, int $max): string
     {
         $repo = pluginApp(OrderShippingPackageRepositoryContract::class);
         $packages = $this->read($repo, $id);
+        $weights = $plan['weights'];
         $target = count($weights);
         $summary = count($packages) . ' → ' . $target . ' Pakete (Ware ' . $this->describe($weights) . '). ';
+        if ($plan['pooled']) {
+            $summary .= '1 Sammelpaket für Positionen ' . implode(', ', $plan['pooled']) . '. ';
+        }
         if (count($packages) > $target) {
             throw new \RuntimeException($summary . 'Überzählige Pakete bitte manuell prüfen. Nichts gelöscht.');
         }
@@ -45,6 +49,9 @@ class PackageWriter
         }
         foreach ($packages as $package) {
             if (!empty($package['items'])) {
+                if ($plan['groups']) {
+                    return $summary . $this->distributeMixed($repo, $id, $packages, $plan, $template, $newTare, $max, $write, $split);
+                }
                 $service = pluginApp(PackedBundle::class);
                 $plan = $service->plan($packages, $weights, $order, $max, $newTare);
                 $summary .= $plan['summary'];
@@ -87,7 +94,7 @@ class PackageWriter
         if (!$weights) {
             return $summary . 'Bereits passend.';
         }
-        if (count($packages) > 1 && $mismatch) {
+        if (count($packages) > 1 && $mismatch && (!$plan['groups'] || count($mismatch) > 1)) {
             throw new \RuntimeException($summary . 'Bestehende Mehrpaketsendung mit abweichenden Gewichten manuell prüfen.');
         }
 
@@ -148,6 +155,179 @@ class PackageWriter
         return $summary . 'Gespeichert und geprüft.';
     }
 
+    private function distributeMixed(OrderShippingPackageRepositoryContract $repo, int $id, array $packages,
+        array $plan, int $template, int $newTare, int $max, bool $write, bool $split): string
+    {
+        $service = pluginApp(MixedPackages::class);
+        $layout = $service->plan($packages, $plan, $newTare, $max);
+        $summary = 'Mischauftrag. ' . count($layout['operations']) . ' Inhaltsänderungen. ';
+        foreach ($layout['presets'] as $key => $grams) {
+            $summary .= 'Paket ' . $key . ' mit Vorgabe von ' . $grams . ' g, vor dem Befüllen auf 0 g setzen. ';
+        }
+        if (!$write) {
+            return $summary . 'Keine Änderung. Aufteilung ' . ($split ? 'aktiv.' : 'deaktiviert.');
+        }
+        if (!$split) {
+            throw new \RuntimeException($summary . 'Zum Verteilen „Offene Paketinhalte aufteilen“ aktivieren.');
+        }
+
+        $ids = [];
+        $expected = [];
+        $gross = [];
+        $before = $layout['before'];
+        $ready = !$layout['operations'];
+        foreach ($layout['slots'] as $slot => $index) {
+            $key = $slot;
+            if ($slot < 0) {
+                $created = $repo->createOrderShippingPackage($id, ['packageId' => $template, 'packageType' => 26]);
+                $key = (int) ($created->id ?? 0);
+                if ($key < 1 || isset($packages[$key]) || isset($expected[$key])) {
+                    throw new \RuntimeException('Neues Zielpaket ohne eindeutige ID. Quellmenge unverändert.');
+                }
+                $before['quantities'][$key] = [];
+            }
+            $ids[$slot] = $key;
+            $expected[$key] = $layout['expected'][$slot];
+            $gross[$key] = $layout['gross'][$slot];
+            if (($packages[$key]['goods'] ?? null) !== $plan['weights'][$index]) {
+                $ready = false;
+            }
+        }
+        if ($ready) {
+            return $summary . 'Mengen und Gewichte bereits passend.';
+        }
+        ksort($expected);
+        ksort($before['quantities']);
+        $fresh = $this->read($repo, $id);
+        $this->checkAdjustments($packages, $fresh);
+        if ($service->contents($fresh) !== $before) {
+            throw new \RuntimeException('Paketinhalt vor Aufteilung geändert. Quellmenge unverändert.');
+        }
+        foreach ($fresh as $key => $p) {
+            if (!isset($packages[$key])) {
+                if ($p['extraWeight'] || (int) ($p['packageId'] ?? 0) !== $template) {
+                    throw new \RuntimeException('Neues Paket ' . $key . ' hat abweichende Verpackung oder Anpassung.');
+                }
+                continue;
+            }
+            foreach (['weight', 'itemsWeight', 'packageId'] as $field) {
+                if ((int) ($p[$field] ?? 0) !== (int) ($packages[$key][$field] ?? 0)) {
+                    throw new \RuntimeException('Paket ' . $key . ' vor Aufteilung geändert (' . $field . ').');
+                }
+            }
+        }
+
+        if ($layout['presets']) {
+            $fresh = $this->resetPresets($repo, $id, $fresh, $layout['presets']);
+            if ($service->contents($fresh) !== $before) {
+                throw new \RuntimeException('Paketinhalt beim Zurücksetzen geändert. Quellmenge unverändert.');
+            }
+        }
+        $items = pluginApp(OrderShippingPackageItemsRepositoryContract::class);
+        foreach ($layout['operations'] as $op) {
+            $to = $ids[$op['to']];
+            $row = $op['row'];
+            $vid = $row['variationId'];
+            if (!$op['left']) {
+                // Relocate an intact row, preserving its identity and quantity.
+                $updated = $items->updateItemsInOrderShippingPackage($row['id'], ['packageId' => $to]);
+                if ((int) $updated !== 1) {
+                    throw new \RuntimeException('Variante ' . $vid . ' nicht eindeutig nach Paket ' . $to . ' verschoben.');
+                }
+                continue;
+            }
+            try {
+                $updated = $items->updateItemsInOrderShippingPackage($row['id'], ['itemQuantity' => $op['left']]);
+                if ((int) $updated !== 1) {
+                    throw new \RuntimeException('Quellmenge nicht eindeutig aktualisiert.');
+                }
+                $created = $items->createItemsForPackageOrder([[
+                    'itemId' => $row['itemId'], 'variationId' => $vid, 'itemQuantity' => $op['qty']
+                ]], $to);
+                if (!$created) {
+                    throw new \RuntimeException('Zielmenge nicht bestätigt.');
+                }
+            } catch (\Throwable $e) {
+                $status = $this->restoreMixed($repo, $service, $items, $id, $fresh, $before, $op, $to);
+                throw new \RuntimeException('Variante ' . $vid . ', Paket ' . $to . '. ' . $status . ' ' . $e->getMessage());
+            }
+        }
+
+        $after = $this->read($repo, $id);
+        $this->checkAdjustments($fresh, $after);
+        $this->verifyMixed($service, $after, $expected, $before['articles']);
+        $changed = false;
+        foreach ($layout['slots'] as $slot => $index) {
+            $key = $ids[$slot];
+            $grams = $gross[$key];
+            $goods = (int) ($after[$key]['itemsWeight'] ?? 0);
+            if ($goods && $goods !== $plan['weights'][$index]) {
+                throw new \RuntimeException('Paket ' . $key . ' hat ' . $goods . ' g Artikelgewicht statt '
+                    . $plan['weights'][$index] . ' g. Varianten und Bundle-Gewichte prüfen.');
+            }
+            if ((int) ($after[$key]['weight'] ?? 0) !== $grams) {
+                if ($goods) {
+                    throw new \RuntimeException('Verpackungsgewicht von Paket ' . $key . ' prüfen.');
+                }
+                $repo->updateOrderShippingPackage($key, ['weight' => $grams]);
+                $changed = true;
+            }
+        }
+        if ($changed) {
+            $after = $this->read($repo, $id);
+            $this->checkAdjustments($fresh, $after);
+            $this->verifyMixed($service, $after, $expected, $before['articles']);
+            foreach ($gross as $key => $grams) {
+                if ((int) ($after[$key]['weight'] ?? 0) !== $grams) {
+                    throw new \RuntimeException('Gewicht in Paket ' . $key . ' prüfen.');
+                }
+            }
+        }
+        return $summary . 'Paketinhalte und Gewichte geprüft.';
+    }
+
+    private function verifyMixed(MixedPackages $service, array $packages, array $expected, array $articles): void
+    {
+        $result = $service->contents($packages);
+        if ($result['quantities'] !== $expected || $result['articles'] !== $articles) {
+            throw new \RuntimeException('Paketzuordnung im Mischauftrag abweichend. Versand-Center prüfen.');
+        }
+    }
+
+    private function restoreMixed($repo, MixedPackages $service, $items, int $id, array $fresh,
+        array $before, array $op, int $to): string
+    {
+        $manual = 'Paketinhalte vor erneutem Lauf prüfen.';
+        try {
+            $row = $op['row'];
+            $vid = $row['variationId'];
+            $from = $op['from'];
+            $packages = $this->read($repo, $id);
+            $this->checkAdjustments($fresh, $packages);
+            $now = $service->contents($packages);
+            if (array_keys($now['quantities']) !== array_keys($before['quantities'])
+                || ($now['rows'][$vid][$from] ?? null) !== $row || isset($now['rows'][$vid][$to])
+                || $now['quantities'][$from][$vid] !== $op['left']) {
+                return $manual;
+            }
+            $missing = 0;
+            foreach ($before['quantities'] as $key => $parts) {
+                $missing += ($parts[$vid] ?? 0) - ($now['quantities'][$key][$vid] ?? 0);
+            }
+            if ($missing !== $op['qty']) {
+                return $manual;
+            }
+            $now['quantities'][$from][$vid] += $missing;
+            $items->updateItemsInOrderShippingPackage($row['id'], ['itemQuantity' => $op['left'] + $missing]);
+            if ($service->contents($this->read($repo, $id)) === $now) {
+                return 'Fehlmenge wieder dem Ursprungspaket zugeordnet. ' . $manual;
+            }
+        } catch (\Throwable $ignored) {
+            return $manual;
+        }
+        return $manual;
+    }
+
     private function distribute(OrderShippingPackageRepositoryContract $repo, PackedBundle $service, int $id,
         array $packages, array $plan, int $template, int $newTare, int $max): string
     {
@@ -191,19 +371,7 @@ class PackageWriter
             $weightPlan->check($qty * $unit, $offsets[$key], $max, 'Zielpaket ' . $key);
         }
         if ($plan['presets']) {
-            // Clear only the planned, rechecked adjustment. Read back once for the whole batch.
-            foreach (array_keys($plan['presets']) as $key) {
-                $repo->updateOrderShippingPackage($key, ['extraWeight' => 0]);
-                $before[$key]['extraWeight'] = 0;
-            }
-            $confirmed = $this->read($repo, $id);
-            foreach ($plan['presets'] as $key => $grams) {
-                if (($confirmed[$key]['extraWeight'] ?? null) !== 0) {
-                    throw new \RuntimeException('Paket ' . $key . ' hatte eine Vorgabe von ' . $grams
-                        . ' g. Zurücksetzen auf 0 g nicht bestätigt. Quellmenge unverändert.');
-                }
-            }
-            $this->checkAdjustments($before, $confirmed);
+            $confirmed = $this->resetPresets($repo, $id, $before, $plan['presets']);
             $this->verifyBeforeSplit($service, $confirmed, $plan, $moves, $original['variationId']);
             $before = $confirmed;
         }
@@ -252,6 +420,24 @@ class PackageWriter
             }
         }
         return 'Paketinhalte und Gewichte geprüft.';
+    }
+
+    private function resetPresets(OrderShippingPackageRepositoryContract $repo, int $id, array $before, array $presets): array
+    {
+        // Clear only the planned, rechecked adjustment. Read back once for the whole batch.
+        foreach (array_keys($presets) as $key) {
+            $repo->updateOrderShippingPackage($key, ['extraWeight' => 0]);
+            $before[$key]['extraWeight'] = 0;
+        }
+        $confirmed = $this->read($repo, $id);
+        foreach ($presets as $key => $grams) {
+            if (($confirmed[$key]['extraWeight'] ?? null) !== 0) {
+                throw new \RuntimeException('Paket ' . $key . ' hatte eine Vorgabe von ' . $grams
+                    . ' g. Zurücksetzen auf 0 g nicht bestätigt. Quellmenge unverändert.');
+            }
+        }
+        $this->checkAdjustments($before, $confirmed);
+        return $confirmed;
     }
 
     private function verifyBeforeSplit(PackedBundle $service, array $before, array $plan, array $moves, int $variation): void
