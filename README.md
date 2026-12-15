@@ -1,4 +1,4 @@
-# BundlePackFlow 1.0.0
+# BundlePackFlow 1.0.1
 
 **PlentyONE Flow → Versandpakete aus Bundle-Köpfen setzen**
 
@@ -56,11 +56,15 @@ Nach dem Schreiben gleicht die Aktion IDs, Anzahl und Gewichte erneut ab. Bei Fe
 
 Zum Abschalten die Aktion aus dem Flow entfernen oder den Flow deaktivieren. Das Ausschalten des Schreibmodus aktiviert wieder den Prüflauf und stoppt die Weitergabe. Bereits gespeicherte Pakete bleiben erhalten.
 
+## Paketlisten ab Version 1.0.1
+
+Bei null gemeldeten Paketen kann die erste Seite leer sein, obwohl die Schnittstelle sie nicht als letzte Seite markiert. Die Aktion akzeptiert diesen Fall und liest bei mehreren Seiten auch die Folgepakete einschließlich ihrer Inhalte. Doppelte IDs, widersprüchliche Mengen oder unvollständige Antworten stoppen die Verarbeitung.
+
+Meldet der Verlauf einen Fehler bei der Kontrolllesung nach dem Schreiben, vor einem erneuten Lauf die bereits gespeicherten Pakete im Versand-Center prüfen. Bei einem Fehler beim ersten Einlesen hat diese Aktion noch keine Pakete geändert.
+
 ## Technischer Prüfstand
 
-Lokale PHP-Tests mit nachgebildeten Plenty-Schnittstellen. Kein Build in einem Plenty-Mandanten, keine echte Labelanmeldung. Die offizielle Flow-Anleitung zeigt die Registrierung per `PluginFlowRegistrationService`, jedoch ohne vollständigen Importpfad. Im Service-Provider ist `Plenty\Modules\Flow\Services\PluginFlowRegistrationService` angenommen. Beim ersten Build die Verfügbarkeit dieser Klasse und von `PluginFlowStepActionDefinition` prüfen. Bei einer fehlenden Klasse zuerst die Flow-Unterstützung der Systemversion und den Import im Provider kontrollieren. Das lokale Testdoppel kann die Existenz dieser Klassen im Zielsystem nicht bestätigen.
-
-Die erste Prüfung im Testmandanten muss außerdem das Laden der Bundle-Referenzen, die Rückgabe des Paket-Repositorys, den Schreibmodus und die Labelanzahl des tatsächlichen Versandplugins abdecken.
+Die lokalen Tests verwenden nachgebildete Plenty-Schnittstellen. Nach einem Update im Testsystem zuerst einen Auftrag ohne vorhandene Pakete und dann einen Auftrag mit einem offenen Paket prüfen. Im Schreibmodus die Anzahl und Gewichte kontrollieren und den Test wiederholen. Die Labelanzahl beim tatsächlichen Versanddienstleister separat prüfen.
 
 ## Quellen
 

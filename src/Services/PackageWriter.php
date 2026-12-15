@@ -82,7 +82,11 @@ class PackageWriter
             }
             $expected[$newId] = $planned[$i];
         }
-        $after = $this->read($repo, $id);
+        try {
+            $after = $this->read($repo, $id);
+        } catch (\Throwable $e) {
+            throw new \RuntimeException('Kontrolllesung nach dem Schreiben fehlgeschlagen. ' . $e->getMessage());
+        }
         if (count($after) !== $target) {
             throw new \RuntimeException('Kontrolllesung weicht ab. Erwartet ' . $target . ', gefunden ' . count($after) . '.');
         }
@@ -96,28 +100,93 @@ class PackageWriter
 
     private function read(OrderShippingPackageRepositoryContract $repo, int $id): array
     {
-        $data = $repo->getOrderShippingPackagesPaginated($id, ['items'], 1, 1000, 'id', 'asc');
-        $rows = $data['entries'] ?? $data;
-        if (!is_array($rows) || count($rows) > 500 || ($data['totalsCount'] ?? count($rows)) > count($rows)
-            || ($data['lastPageNumber'] ?? 1) > 1 || (isset($data['isLastPage']) && !$data['isLastPage'])) {
-            throw new \RuntimeException('Paketliste unvollständig oder zu lang.');
-        }
         $result = [];
-        foreach ($rows as $row) {
-            $p = is_array($row) ? $row : $row->toArray();
-            $key = (int) ($p['id'] ?? 0);
-            if ($key < 1 || isset($result[$key]) || (int) ($p['orderId'] ?? 0) !== $id) {
-                throw new \RuntimeException('Ungültige Paketdaten.');
-            }
-            foreach (['isClosed', 'packageNumber', 'labelPath', 'labelBase64', 'exportLabelBase64',
-                'returnPackageNumber', 'palletId', 'packageSscc', 'mrn', 'atlasRegistration', 'items', 'extraWeight'] as $field) {
-                if (!empty($p[$field])) {
-                    throw new \RuntimeException('Paket ' . $key . ' ist geschützt (' . $field . '). Versand-Center prüfen.');
+        $total = null;
+        $last = null;
+        for ($page = 1; $page <= 500; $page++) {
+            $data = $repo->getOrderShippingPackagesPaginated($id, ['items'], $page, 1000, 'id', 'asc');
+            $wrapped = array_key_exists('entries', $data);
+            $rows = $wrapped ? $data['entries'] : $data;
+            $reported = $data['totalsCount'] ?? $data['totalCount'] ?? null;
+            $end = $data['lastPageNumber'] ?? null;
+            $flag = $data['isLastPage'] ?? null;
+            $pageNo = $data['page'] ?? $page;
+            foreach ([$reported, $end, $pageNo] as $value) {
+                if ($value !== null && (!is_numeric($value) || (int) $value < 0 || (float) $value !== (float) (int) $value)) {
+                    throw new \RuntimeException('Ungültige Seitenangaben der Paketliste auf Seite ' . $page . '.');
                 }
             }
-            $result[$key] = $p;
+            if ($reported !== null) {
+                if ($total !== null && (int) $reported !== $total) {
+                    throw new \RuntimeException('Paketanzahl hat sich beim Lesen geändert. Bitte erneut prüfen.');
+                }
+                $total = (int) $reported;
+            }
+            if ($end !== null) {
+                if ($last !== null && (int) $end !== $last) {
+                    throw new \RuntimeException('Seitenanzahl hat sich beim Lesen der Pakete geändert.');
+                }
+                $last = (int) $end;
+            }
+            if ($total > 500 || $last > 500) {
+                throw new \RuntimeException('Paketliste überschreitet die Grenze von 500 Paketen.');
+            }
+            if (is_object($rows)) {
+                $rows = $rows->toArray();
+            }
+            if ($rows === null && $total === 0) {
+                $rows = [];
+            }
+            if (!is_array($rows) || ($page > 1 && !$wrapped)) {
+                throw new \RuntimeException('Paketliste auf Seite ' . $page . ' hat kein lesbares Format.');
+            }
+            $hasNext = in_array($flag, [false, 0, '0', 'false'], true);
+            $isLast = in_array($flag, [true, 1, '1', 'true'], true);
+            if ($flag !== null && !$hasNext && !$isLast) {
+                throw new \RuntimeException('Ungültiger Seitenstatus auf Seite ' . $page . '.');
+            }
+            $count = count($result) + count($rows);
+            $detail = 'Seite ' . $page . ', gelesen ' . $count . ', gemeldet ' . ($total ?? '?')
+                . ', letzte Seite ' . ($last ?? '?') . ', isLastPage=' . json_encode($flag) . '.';
+            // Zero results can mean zero pages. A false last-page flag alone is not proof of missing records.
+            if ($page === 1 && (int) $pageNo <= 1 && !$rows && ($last === null || $last <= 1)
+                && ($total === 0 || ($last === 0 && $total === null))) {
+                return [];
+            }
+            if ($count > 500 || (int) $pageNo !== $page || ($last !== null && $last < $page)
+                || ($total !== null && $count > $total)) {
+                throw new \RuntimeException('Widersprüchliche Paketliste. ' . $detail);
+            }
+            foreach ($rows as $row) {
+                $p = is_object($row) ? $row->toArray() : $row;
+                $key = (int) ($p['id'] ?? 0);
+                if ($key < 1 || isset($result[$key]) || (int) ($p['orderId'] ?? 0) !== $id) {
+                    throw new \RuntimeException('Paketdaten ungültig oder doppelt. ' . $detail);
+                }
+                if (is_object($p['items'] ?? null)) {
+                    $p['items'] = $p['items']->toArray();
+                }
+                foreach (['isClosed', 'packageNumber', 'labelPath', 'labelBase64', 'exportLabelBase64',
+                    'returnPackageNumber', 'palletId', 'packageSscc', 'mrn', 'atlasRegistration', 'items', 'extraWeight'] as $field) {
+                    if (!empty($p[$field])) {
+                        throw new \RuntimeException('Paket ' . $key . ' ist geschützt (' . $field . '). Versand-Center prüfen.');
+                    }
+                }
+                $result[$key] = $p;
+            }
+
+            $more = ($total !== null && $count < $total) || $last > $page;
+            if ($page > 1 && !$rows) {
+                throw new \RuntimeException('Leere Folgeseite der Paketliste. ' . $detail);
+            }
+            if (!$more && !$hasNext) {
+                return $result;
+            }
+            if (!$rows || $isLast || $last === $page || $total === $count) {
+                throw new \RuntimeException('Paketliste nicht eindeutig vollständig. ' . $detail);
+            }
         }
-        return $result;
+        throw new \RuntimeException('Paketliste überschreitet die Abrufgrenze.');
     }
 
     private function resolveTemplate($configured, array $existing): int
