@@ -1,4 +1,4 @@
-# BundlePackFlow 1.0.2
+# BundlePackFlow 1.1.0
 
 **PlentyONE Flow → Versandpakete aus Bundle-Köpfen setzen**
 
@@ -31,6 +31,7 @@ Für getrennte 5-kg-Pakete am **5-kg-Bundle** eine **1** eintragen. 0 bedeutet S
 | Option | Standard | Wirkung |
 |---|---|---|
 | Schreibmodus | aus | Nur lesen, Plan protokollieren und Flow-Zweig beenden. Im Schreibmodus werden erfolgreiche Aufträge und Aufträge ohne Bundle weitergegeben. |
+| Offene Paketinhalte aufteilen | aus | Nur im Schreibmodus und nur für eindeutig zugeordnete Bundle-Bestandteile. Im Prüflauf ist der Plan unabhängig vom Schalter sichtbar. |
 | Versandpaket-ID | 0 | Bei 0 die eindeutige Vorlage der vorhandenen Pakete übernehmen, sonst die einzige eingerichtete Vorlage verwenden. Bei mehreren Vorlagen eine ID eintragen. Neue Pakete erhalten die Packstückart 26 (Paket). |
 | Höchstgewicht | 30.000 g | Gilt pro Paket einschließlich Verpackung. Mit den tatsächlichen Gewichten und der gewählten Versandart abgleichen. |
 | Paketlimit | 100 | Schutz pro Auftrag. Einstellbar von 1 bis 500. |
@@ -46,17 +47,28 @@ Einstellungen gelten für alle Verwendungen der Aktion im selben Plugin-Set. Fü
 - Bei Mischaufträgen werden normale Varianten vom Typ 1 nach derselben Packstückregel berücksichtigt. Alle Positionen mit Wert 0 teilen sich ein gemeinsames Paket. Übergewicht oder eine unvollständige Verknüpfung führt zum Stopp. Versandkosten und sonstige unterstützte Nebenpositionen werden ignoriert. Sets und nicht zugeordnete Varianten erfordern eine manuelle Prüfung.
 - Benötigte Varianten werden in Gruppen von bis zu 100 IDs geladen. Ein Zwischenspeicher pro Flow-Aufruf vermeidet erneute Abfragen. Ohne Bundle entfallen die Abfragen zu Varianten und Paketen.
 
+## Wenn das Ausgangspaket bereits Artikel enthält
+
+Vorhandene Pakete **nicht vorab leeren oder löschen**. Die Option **Offene Paketinhalte aufteilen** ist für einen Prozess vor dem physischen Packen vorgesehen. Ein offener Paketdatensatz kann auch von Hand befüllt worden sein. Das Plugin kann diesen Fall nicht von einer automatischen Zuordnung unterscheiden.
+
+1. Schreibmodus ausschalten und den Flow auf einen Testauftrag eingrenzen. Im Verlauf Variante, Gesamtmenge, Zielmengen und die ID des Ursprungspakets prüfen.
+2. Die bestehende Menge muss vollständig zum Auftrag gehören. Alle realen Warenpositionen müssen aus Bundles mit derselben Bestandteilvariante bestehen. Pro befülltem Paket ist eine Inhaltsposition zulässig. Die geplanten Gewichte müssen sich auf ganze Stücke verteilen lassen. Bei einer Abweichung die Paketinhaltsliste prüfen.
+3. Im Testsystem **Offene Paketinhalte aufteilen** und den Schreibmodus einschalten. Die automatische Versandanmeldung während des Tests aussetzen.
+4. Bei 40 Einheiten zu je 1 kg und einem Kopf mit zwei Packstücken bleiben 30 im ursprünglichen Paket. 10 gehen ins zweite Paket. Bei acht 5-kg-Köpfen mit jeweils einem Packstück entstehen acht Pakete zu je fünf Stück. Nach einem zweiten Lauf müssen IDs, Mengen und Gewichte unverändert sein.
+
+Die Aktion legt zunächst fehlende Zielpakete an und prüft den Paketinhalt erneut. Sie reduziert dann die zugeordnete Menge im Ursprungspaket jeweils um die Menge für ein Zielpaket und weist diese dort zu. Bereits passende Pakete bleiben bestehen. Die Kontrolle prüft die Inhaltsmengen und Gewichte je Paket. Bei einer Störung wird vor jeder möglichen Rückbuchung die aktuelle Zuordnung gelesen. Nur eindeutig fehlende Mengen werden dem Ursprungspaket wieder zugeordnet. Leere Zielpakete können bestehen bleiben. Bei einem Fehler immer zuerst die Paketmengen im Versand-Center kontrollieren. Die einzelnen Schritte sind keine gemeinsame Transaktion.
+
 ## Schutz und Fehlerbehandlung
 
 Nur Kundenaufträge ohne untergeordnete Lieferaufträge sowie Lieferaufträge mit vollständigem Bundle-Bezug werden für Bundle-Änderungen akzeptiert. Aufträge mit Abschluss- oder Löschdatum werden angehalten. Den Flow auf versandbereite Aufträge beschränken, insbesondere stornierte Aufträge und konkurrierende Versandabläufe ausschließen.
 
-Ein einzelnes offenes, unbefülltes Paket kann ein neues Gewicht erhalten. Das gilt auch bei zuvor manuell eingetragenem Gewicht. Fehlende Pakete werden ergänzt. Passende Pakete bleiben erhalten. Es gibt keine Löschfunktion. Überzählige Pakete, mehrere bereits vorhandene Pakete mit unpassenden Gewichten, geschlossene oder gepackte Pakete, Paletten, Zusatzgewichte, Sendungsnummern und vorhandene Labeldaten führen zum Stopp. Das Plugin erstellt keine Paketinhaltslisten.
+Ein einzelnes offenes, unbefülltes Paket kann ein neues Gewicht erhalten. Das gilt auch bei zuvor manuell eingetragenem Gewicht. Fehlende Pakete werden ergänzt. Passende Pakete bleiben erhalten. Es gibt keine Löschfunktion. Überzählige Pakete, mehrere bereits vorhandene Pakete mit unpassenden Gewichten, geschlossene Pakete, Paletten, Zusatzgewichte, Sendungsnummern und vorhandene Labeldaten führen zum Stopp. Im Schreibmodus bleiben Pakete mit Inhalt ohne aktivierte Aufteilungsoption gesperrt. Die Option greift ausschließlich bei bereits vorhandenen Inhalten.
 
 Nach dem Schreiben gleicht die Aktion IDs, Anzahl und Gewichte erneut ab. Bei Fehlern den Eintrag in der Flow-Historie und das Versand-Center prüfen. Der betroffene Auftrag wird nicht weitergereicht. Einzelne Schreibvorgänge können bereits gespeichert sein. Ein erneuter Lauf kann fehlende Pakete ergänzen. Gleichzeitige Ausführungen für denselben Auftrag vermeiden. Die Schnittstelle stellt für diese Folge von Einzeloperationen keine hier verwendete Transaktion oder Sperre bereit.
 
 Zum Abschalten die Aktion aus dem Flow entfernen oder den Flow deaktivieren. Das Ausschalten des Schreibmodus aktiviert wieder den Prüflauf und stoppt die Weitergabe. Bereits gespeicherte Pakete bleiben erhalten.
 
-## Paketlisten ab Version 1.0.2
+## Paketlisten
 
 Die Aktion verarbeitet sowohl den von PlentyONE zurückgegebenen Laravel-Paginator als auch Paketlisten im Array-Format. Sie verwendet denselben Zugriff für das erste Einlesen und die Kontrolle nach dem Schreiben.
 
@@ -66,7 +78,7 @@ Meldet der Verlauf einen Fehler bei der Kontrolllesung nach dem Schreiben, vor e
 
 ## Technischer Prüfstand
 
-Die lokalen Tests verwenden nachgebildete Plenty-Schnittstellen. Nach einem Update im Testsystem zuerst einen Auftrag ohne vorhandene Pakete und dann einen Auftrag mit einem offenen Paket prüfen. Im Schreibmodus die Anzahl und Gewichte kontrollieren und den Test wiederholen. Die Labelanzahl beim tatsächlichen Versanddienstleister separat prüfen.
+Die lokalen Tests verwenden nachgebildete Plenty-Schnittstellen. Insbesondere das Anlegen der Paketpositionen und die automatische Gewichtsberechnung sind im Zielmandanten zu prüfen. Nach einem Update im Testsystem zuerst einen Auftrag ohne vorhandene Pakete und dann einen Auftrag mit einem offenen Paket prüfen. Im Schreibmodus die Anzahl und Gewichte kontrollieren und den Test wiederholen. Die Labelanzahl beim tatsächlichen Versanddienstleister separat prüfen.
 
 ## Quellen
 

@@ -2,7 +2,7 @@
   "name": "BundlePackFlow",
   "namespace": "BundlePackFlow",
   "type": "integration",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "description": "PlentyONE Flow – Versandpakete nach Packstückzahl und Bestellmenge der Bundle-Köpfe vorbereiten.",
   "author": "Kai Lorenzen",
   "authorIcon": "icon_author_xs.png",

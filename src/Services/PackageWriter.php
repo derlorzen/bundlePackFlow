@@ -3,13 +3,14 @@
 namespace BundlePackFlow\Services;
 
 use Plenty\Modules\Order\Shipping\Package\Contracts\OrderShippingPackageRepositoryContract;
+use Plenty\Modules\Order\Shipping\Package\Contracts\OrderShippingPackageItemsRepositoryContract;
 use Plenty\Modules\Order\Shipping\PackageType\Contracts\ShippingPackageTypeRepositoryContract;
 
 class PackageWriter
 {
     private $templates = null;
 
-    public function apply(int $id, array $weights, $configured, bool $write): string
+    public function apply(int $id, array $weights, $configured, bool $write, array $order, bool $split): string
     {
         $repo = pluginApp(OrderShippingPackageRepositoryContract::class);
         $packages = $this->read($repo, $id);
@@ -17,6 +18,24 @@ class PackageWriter
         $summary = count($packages) . ' → ' . $target . ' Pakete (' . $this->describe($weights) . '). ';
         if (count($packages) > $target) {
             throw new \RuntimeException($summary . 'Überzählige Pakete bitte manuell prüfen. Nichts gelöscht.');
+        }
+
+        foreach ($packages as $package) {
+            if (!empty($package['items'])) {
+                $service = pluginApp(PackedBundle::class);
+                $plan = $service->plan($packages, $weights, $order);
+                $summary .= $plan['summary'];
+                if ($write && !$split) {
+                    throw new \RuntimeException($summary . 'Zum Verteilen „Offene Paketinhalte aufteilen“ aktivieren.');
+                }
+                if ($plan['done']) {
+                    return $summary . 'Mengen und Gewichte bereits passend.';
+                }
+                if (!$write) {
+                    return $summary . 'Keine Änderung. Aufteilung ' . ($split ? 'aktiv.' : 'deaktiviert.');
+                }
+                return $summary . $this->distribute($repo, $service, $id, $packages, $plan, $configured);
+            }
         }
 
         // Match by weight first to preserve correct packages even when their order differs.
@@ -91,11 +110,151 @@ class PackageWriter
             throw new \RuntimeException('Kontrolllesung weicht ab. Erwartet ' . $target . ', gefunden ' . count($after) . '.');
         }
         foreach ($after as $p) {
+            if (!empty($p['items'])) {
+                throw new \RuntimeException('Unerwarteter Paketinhalt nach dem Schreiben. Versand-Center prüfen.');
+            }
             if (($expected[$p['id']] ?? -1) !== (int) ($p['weight'] ?? 0)) {
                 throw new \RuntimeException('Paket-ID oder Gewicht nach dem Schreiben abweichend. Versand-Center prüfen.');
             }
         }
         return $summary . 'Gespeichert und geprüft.';
+    }
+
+    private function distribute(OrderShippingPackageRepositoryContract $repo, PackedBundle $service, int $id,
+        array $packages, array $plan, $configured): string
+    {
+        $items = pluginApp(OrderShippingPackageItemsRepositoryContract::class);
+        $source = $plan['source'];
+        $original = $plan['packed'][$source];
+        $unit = $plan['unit'];
+        $moves = $plan['moves'];
+        $expected = $plan['expected'];
+        $template = (int) ($packages[$source]['packageId'] ?? 0);
+        if ($plan['new']) {
+            $template = $this->resolveTemplate($configured, $template > 0 ? [$template => true] : []);
+        }
+        // Reserve empty destinations before touching the original package assignment.
+        foreach ($plan['new'] as $quantity) {
+            $created = $repo->createOrderShippingPackage($id, [
+                'packageId' => $template, 'weight' => $quantity * $unit, 'packageType' => 26
+            ]);
+            $key = (int) ($created->id ?? 0);
+            if ($key < 1 || isset($packages[$key]) || isset($moves[$key])) {
+                throw new \RuntimeException('Neues Zielpaket ohne eindeutige ID. Quellmenge unverändert.');
+            }
+            $moves[$key] = $quantity;
+        }
+        $before = $this->read($repo, $id);
+        if (count($before) !== count($expected) + count($moves)
+            || array_diff_key($expected + $moves, $before)
+            || $service->contents($before, $original['variationId']) !== $plan['packed']) {
+            throw new \RuntimeException('Paketinhalt hat sich vor der Aufteilung geändert. Quellmenge unverändert.');
+        }
+        foreach ($moves as $key => $qty) {
+            if ((int) ($before[$key]['weight'] ?? 0) !== $qty * $unit) {
+                throw new \RuntimeException('Gewicht von Zielpaket ' . $key . ' weicht ab. Quellmenge unverändert.');
+            }
+        }
+        $remaining = $original['itemQuantity'];
+        try {
+            // Release just the quantity for the next destination. Never delete packages or contents.
+            foreach ($moves as $key => $qty) {
+                $remaining -= $qty;
+                $updated = $items->updateItemsInOrderShippingPackage($original['id'], ['itemQuantity' => $remaining]);
+                if ((int) $updated !== 1) {
+                    throw new \RuntimeException('Quellmenge nicht eindeutig aktualisiert.');
+                }
+                $items->createItemsForPackageOrder([[
+                    'itemId' => $original['itemId'], 'variationId' => $original['variationId'], 'itemQuantity' => $qty
+                ]], $key);
+                $expected[$key] = $qty;
+            }
+            $after = $this->read($repo, $id);
+            $this->verifyContents($service, $after, $original, $expected);
+        } catch (\Throwable $e) {
+            $status = $this->restoreMissing($repo, $service, $items, $id, $source, $original, $plan, $moves, $remaining);
+            throw new \RuntimeException('Aufteilung bei Paket ' . $key . ' gestoppt. ' . $status . ' ' . $e->getMessage());
+        }
+
+        $changed = false;
+        foreach ($expected as $key => $qty) {
+            $grams = $qty * $unit;
+            if ((int) ($after[$key]['weight'] ?? 0) !== $grams) {
+                $repo->updateOrderShippingPackage($key, ['weight' => $grams]);
+                $changed = true;
+            }
+        }
+        if ($changed) {
+            $after = $this->read($repo, $id);
+            $this->verifyContents($service, $after, $original, $expected);
+        }
+        foreach ($expected as $key => $qty) {
+            if ((int) ($after[$key]['weight'] ?? 0) !== $qty * $unit) {
+                throw new \RuntimeException('Gewicht nach Aufteilung in Paket ' . $key . ' prüfen.');
+            }
+        }
+        return 'Paketinhalte und Gewichte geprüft.';
+    }
+
+    private function verifyContents(PackedBundle $service, array $packages, array $original, array $expected): void
+    {
+        $actual = $service->contents($packages, $original['variationId']);
+        if (count($packages) !== count($expected) || count($actual) !== count($expected)) {
+            throw new \RuntimeException('Paketanzahl oder Belegung nach Aufteilung abweichend. Versand-Center prüfen.');
+        }
+        foreach ($expected as $key => $qty) {
+            if (($actual[$key]['itemQuantity'] ?? null) !== $qty || $actual[$key]['itemId'] !== $original['itemId']) {
+                throw new \RuntimeException('Inhaltsmenge oder Artikel in Paket ' . $key . ' abweichend. Versand-Center prüfen.');
+            }
+        }
+    }
+
+    // A timeout may happen after a successful insert. Never restore blindly or duplicate stock.
+    private function restoreMissing($repo, PackedBundle $service, $items, int $id, int $source, array $original,
+        array $plan, array $moves, int $remaining): string
+    {
+        $manual = 'Paketinhalte manuell prüfen.';
+        try {
+            $packages = $this->read($repo, $id);
+            $actual = $service->contents($packages, $original['variationId']);
+            $keys = $plan['expected'] + $moves;
+            if (count($packages) !== count($keys) || array_diff_key($keys, $packages)
+                || ($actual[$source]['id'] ?? null) !== $original['id']) {
+                return $manual;
+            }
+            $needed = $original['itemQuantity'];
+            foreach ($actual as $key => $row) {
+                if ($row['itemId'] !== $original['itemId']) {
+                    return $manual;
+                }
+                if (isset($moves[$key])) {
+                    if ($row['itemQuantity'] !== $moves[$key]) {
+                        return $manual;
+                    }
+                    $needed -= $row['itemQuantity'];
+                }
+            }
+            foreach ($plan['packed'] as $key => $row) {
+                if ($key !== $source && ($actual[$key] ?? null) !== $row) {
+                    return $manual;
+                }
+            }
+            if ($needed === $actual[$source]['itemQuantity']) {
+                return 'Gesamtmenge vollständig. Pakete vor erneutem Lauf prüfen.';
+            }
+            if ($needed <= $actual[$source]['itemQuantity'] || $actual[$source]['itemQuantity'] !== $remaining) {
+                return $manual;
+            }
+            $items->updateItemsInOrderShippingPackage($original['id'], ['itemQuantity' => $needed]);
+            $check = $service->contents($this->read($repo, $id), $original['variationId']);
+            $actual[$source]['itemQuantity'] = $needed;
+            if ($check === $actual) {
+                return 'Fehlmenge wieder dem Ursprungspaket zugeordnet. Pakete vor erneutem Lauf prüfen.';
+            }
+        } catch (\Throwable $ignored) {
+            return $manual;
+        }
+        return $manual;
     }
 
     private function read(OrderShippingPackageRepositoryContract $repo, int $id): array
@@ -179,8 +338,11 @@ class PackageWriter
                 if (is_object($p['items'] ?? null)) {
                     $p['items'] = $p['items']->toArray();
                 }
+                if (isset($p['items']['variationId'])) {
+                    $p['items'] = [$p['items']];
+                }
                 foreach (['isClosed', 'packageNumber', 'labelPath', 'labelBase64', 'exportLabelBase64',
-                    'returnPackageNumber', 'palletId', 'packageSscc', 'mrn', 'atlasRegistration', 'items', 'extraWeight'] as $field) {
+                    'returnPackageNumber', 'palletId', 'packageSscc', 'mrn', 'atlasRegistration', 'extraWeight'] as $field) {
                     if (!empty($p[$field])) {
                         throw new \RuntimeException('Paket ' . $key . ' ist geschützt (' . $field . '). Versand-Center prüfen.');
                     }

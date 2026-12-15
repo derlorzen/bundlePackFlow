@@ -9,6 +9,11 @@
           "label": "Config.write",
           "options": {"defaultValue": false, "tooltip": "Config.writeTip"}
         },
+        "shipping.split": {
+          "type": "checkBox",
+          "label": "Config.split",
+          "options": {"defaultValue": false, "tooltip": "Config.splitTip"}
+        },
         "shipping.packageId": {
           "type": "inputNumber",
           "label": "Config.packageId",

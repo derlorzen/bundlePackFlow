@@ -61,6 +61,7 @@ class PreparePackages extends PluginFlowStepActionDefinition
     {
         $config = pluginApp(ConfigRepository::class);
         $write = in_array($config->get('BundlePackFlow.shipping.write', false), [true, 1, '1', 'true'], true);
+        $split = in_array($config->get('BundlePackFlow.shipping.split', false), [true, 1, '1', 'true'], true);
         $template = $config->get('BundlePackFlow.shipping.packageId', 0);
         $grams = $config->get('BundlePackFlow.shipping.maxGrams', 30000);
         $limit = $config->get('BundlePackFlow.shipping.limit', 100);
@@ -88,10 +89,11 @@ class PreparePackages extends PluginFlowStepActionDefinition
                 if (!$order || (int) $order->id !== $id) {
                     throw new \RuntimeException('Auftrag nicht gefunden.');
                 }
-                $plan = $planner->plan($order->toArray(), $grams, $limit, $cache);
+                $orderData = $order->toArray();
+                $plan = $planner->plan($orderData, $grams, $limit, $cache);
                 $message = 'Keine Bundle-Positionen. Auftrag unverändert.';
                 if ($plan) {
-                    $message = $writer->apply($id, $plan, $template, $write);
+                    $message = $writer->apply($id, $plan, $template, $write, $orderData, $split);
                 }
                 $this->writeHistoryInfo($flow, $workflow, ($write ? '' : 'Prüflauf · ') . $message, ['orderId' => $id]);
                 if ($write) {
