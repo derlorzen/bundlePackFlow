@@ -175,17 +175,37 @@ class PackageWriter
         }
         $before = $this->read($repo, $id);
         $this->checkAdjustments($packages, $before);
-        if (count($before) !== count($expected) + count($moves)
-            || array_diff_key($expected + $moves, $before)
-            || $service->contents($before, $original['variationId']) !== $plan['packed']) {
-            throw new \RuntimeException('Paketinhalt hat sich vor der Aufteilung geändert. Quellmenge unverändert.');
-        }
+        $this->verifyBeforeSplit($service, $before, $plan, $moves, $original['variationId']);
         $weightPlan = pluginApp(PackageWeight::class);
         foreach ($moves as $key => $qty) {
             if (!isset($packages[$key])) {
                 $offsets[$key] += $before[$key]['extraWeight'];
+            } else {
+                foreach (['weight', 'itemsWeight', 'packageId'] as $field) {
+                    if ((int) ($packages[$key][$field] ?? 0) !== (int) ($before[$key][$field] ?? 0)) {
+                        throw new \RuntimeException('Paket ' . $key . ' wurde vor der Aufteilung geändert (' . $field . ').');
+                    }
+                }
+                $offsets[$key] -= $plan['presets'][$key] ?? 0;
             }
             $weightPlan->check($qty * $unit, $offsets[$key], $max, 'Zielpaket ' . $key);
+        }
+        if ($plan['presets']) {
+            // Clear only the planned, rechecked adjustment. Read back once for the whole batch.
+            foreach (array_keys($plan['presets']) as $key) {
+                $repo->updateOrderShippingPackage($key, ['extraWeight' => 0]);
+                $before[$key]['extraWeight'] = 0;
+            }
+            $confirmed = $this->read($repo, $id);
+            foreach ($plan['presets'] as $key => $grams) {
+                if (($confirmed[$key]['extraWeight'] ?? null) !== 0) {
+                    throw new \RuntimeException('Paket ' . $key . ' hatte eine Vorgabe von ' . $grams
+                        . ' g. Zurücksetzen auf 0 g nicht bestätigt. Quellmenge unverändert.');
+                }
+            }
+            $this->checkAdjustments($before, $confirmed);
+            $this->verifyBeforeSplit($service, $confirmed, $plan, $moves, $original['variationId']);
+            $before = $confirmed;
         }
         $remaining = $original['itemQuantity'];
         try {
@@ -232,6 +252,16 @@ class PackageWriter
             }
         }
         return 'Paketinhalte und Gewichte geprüft.';
+    }
+
+    private function verifyBeforeSplit(PackedBundle $service, array $before, array $plan, array $moves, int $variation): void
+    {
+        $expected = $plan['expected'];
+        if (count($before) !== count($expected) + count($moves)
+            || array_diff_key($expected + $moves, $before)
+            || $service->contents($before, $variation) !== $plan['packed']) {
+            throw new \RuntimeException('Paketinhalt hat sich vor der Aufteilung geändert. Quellmenge unverändert.');
+        }
     }
 
     private function checkAdjustments(array $before, array $after): void

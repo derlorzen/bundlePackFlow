@@ -78,42 +78,82 @@ class PackedBundle
         if ($source === null || count($remaining) < 2 || count($empty) >= count($remaining)) {
             throw new \RuntimeException($summary . 'Keine eindeutige Aufteilung der vorhandenen Pakete möglich.');
         }
-        $remaining = array_values($remaining);
         $moves = [];
-        $reserved = [];
-        // Reuse only empty packages already sized for an outstanding target.
+        $presets = [];
+        $offsets = [$source => $packages[$source]['offset']];
         foreach ($empty as $key) {
-            $weight = $packages[$key]['goods'];
-            $pos = $weight % $unit === 0 ? array_search((int) ($weight / $unit), $remaining, true) : false;
-            if ($weight === 0 && !$packages[$key]['extraWeight']) {
-                // A failed attempt can leave a newly reserved, still unweighed destination.
-                $reserved[] = $key;
-                continue;
+            $p = $packages[$key];
+            // 1.1.0 reserved destinations with the planned weight before adding any items.
+            // Only a full matching preset may be replaced by the actual contents.
+            if ($p['extraWeight'] > 0 && $p['goods'] === 0 && (int) ($p['itemsWeight'] ?? 0) === 0) {
+                foreach ([(int) $p['weight'], $p['extraWeight']] as $grams) {
+                    if ($grams % $unit !== 0) {
+                        continue;
+                    }
+                    $pos = array_search((int) ($grams / $unit), $remaining, true);
+                    if ($pos !== false) {
+                        $weightPlan->check($grams, $p['tare'], $max, 'Zielpaket ' . $key);
+                        $presets[$key] = $p['extraWeight'];
+                        $moves[$key] = $remaining[$pos];
+                        unset($remaining[$pos]);
+                        continue 2;
+                    }
+                }
             }
-            if ($pos === false || $pos === null) {
-                throw new \RuntimeException('Vorhandenes leeres Paket ' . $key . ' passt nicht zum Plan.');
-            }
-            $weightPlan->check($remaining[$pos] * $unit, $packages[$key]['offset'], $max, 'Paket ' . $key);
-            $moves[$key] = $remaining[$pos];
-            unset($remaining[$pos]);
+            // An empty parcel's starting weight does not determine its capacity.
+            $offsets[$key] = $p['offset'];
+        }
+
+        // Negative keys represent missing parcels. Pair heavier portions with the
+        // smaller offsets only if the original order would break a weight limit.
+        for ($i = count($offsets); $i < count($remaining); $i++) {
+            $offsets[-$i] = $newTare;
         }
         $remaining = array_values($remaining);
-        $pos = $weightPlan->choose($remaining, $unit, $packages[$source], $max, $newTare);
-        $expected[$source] = $remaining[$pos];
-        unset($remaining[$pos]);
-        $remaining = array_values($remaining);
-        foreach ($reserved as $i => $key) {
-            $moves[$key] = $remaining[$i];
-            $weightPlan->check($moves[$key] * $unit, $packages[$key]['offset'], $max, 'Paket ' . $key);
-            unset($remaining[$i]);
+        $i = 0;
+        foreach ($offsets as $offset) {
+            $gross = $remaining[$i++] * $unit + $offset;
+            if ($gross < 1 || $gross > $max) {
+                asort($offsets);
+                rsort($remaining);
+                break;
+            }
         }
-        if ($packed[$source]['itemQuantity'] !== $expected[$source] + array_sum($moves) + array_sum($remaining)) {
+        $new = [];
+        $i = 0;
+        foreach ($offsets as $key => $offset) {
+            $qty = $remaining[$i++];
+            $label = 'Neues Paket';
+            if ($key > 0) {
+                $p = $packages[$key];
+                $label = 'Paket ' . $key . ' (bisher ' . ($p['weight'] ?? 0) . ' g gesamt, '
+                    . ($p['itemsWeight'] ?? 0) . ' g Artikel, ' . $p['extraWeight'] . ' g Anpassung)';
+            }
+            $weightPlan->check($qty * $unit, $offset, $max, $label);
+            if ($key === $source) {
+                $expected[$key] = $qty;
+            } elseif ($key < 0) {
+                $new[] = $qty;
+            } else {
+                $moves[$key] = $qty;
+            }
+        }
+        if ($packed[$source]['itemQuantity'] !== $expected[$source] + array_sum($moves) + array_sum($new)) {
             throw new \RuntimeException('Mengenprüfung vor der Aufteilung fehlgeschlagen.');
+        }
+        foreach ($moves as $key => $qty) {
+            $p = $packages[$key];
+            $gross = $qty * $unit + $p['offset'] - ($presets[$key] ?? 0);
+            $summary .= 'Leeres Paket ' . $key . ' (bisher ' . ($p['weight'] ?? 0) . ' g) erhält '
+                . $qty . ' Stück mit ' . $gross . ' g gesamt. ';
+            if (isset($presets[$key])) {
+                $summary .= 'Vorgabe von ' . $presets[$key] . ' g wird vor dem Befüllen auf 0 g gesetzt. ';
+            }
         }
         return [
             'done' => false, 'summary' => $summary . 'Paket ' . $source . ' behält ' . $expected[$source] . ' Stück mit ' . ($expected[$source] * $unit + $packages[$source]['offset']) . ' g gesamt. ',
             'source' => $source, 'packed' => $packed, 'unit' => $unit, 'expected' => $expected,
-            'moves' => $moves, 'new' => array_values($remaining)
+            'moves' => $moves, 'new' => $new, 'presets' => $presets
         ];
     }
 

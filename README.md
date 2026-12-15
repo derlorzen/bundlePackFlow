@@ -1,4 +1,4 @@
-# BundlePackFlow 1.2.0
+# BundlePackFlow 1.2.1
 
 **PlentyONE Flow → Versandpakete aus Bundle-Köpfen setzen**
 
@@ -39,9 +39,17 @@ Für getrennte 5-kg-Pakete am **5-kg-Bundle** eine **1** eintragen. 0 bedeutet S
 
 Einstellungen gelten für alle Verwendungen der Aktion im selben Plugin-Set. Für unterschiedliche Versandprofile den Flow entsprechend eingrenzen.
 
+## Leere Zielpakete ab 1.2.1
+
+Wenn ein Paket die Bestandteile enthält und ein weiteres offen und leer ist, verwendet die Aktion das leere Paket beim Aufteilen wieder. Die geladene Inhaltsliste muss leer sein. Das bisherige Gesamtgewicht muss nicht zur Zielmenge passen. Die Paket-ID bleibt erhalten.
+
+Version 1.1.0 konnte nach einem Abbruch ein leeres Zielpaket mit vorgegebenem Gewicht hinterlassen. Die Aktion erkennt eine solche Vorgabe anhand der Werte. Das Artikelgewicht ist null oder fehlt, das Gesamtgewicht entspricht der Verpackung plus einer positiven Anpassung und das Gesamtgewicht oder die Anpassung entspricht exakt einem noch benötigten Warenanteil. Ein Beispiel ist ein leeres Paket mit 10.000 g Gesamtgewicht, 0 g Verpackung und 10.000 g Anpassung für 10 kg Ware.
+
+**Vor dem Schreiben den Prüflauf kontrollieren.** Eine bewusst gesetzte Anpassung mit denselben Werten ist technisch nicht von einer alten Vorgabe zu unterscheiden. Steht in der Historie „Vorgabe“, prüfe, ob der angezeigte Wert durch das Warengewicht ersetzt werden soll. Bei aktiviertem Schreibmodus und aktivierter Aufteilung setzt die Aktion diese Anpassung vor dem Befüllen auf 0 g und liest die Pakete erneut. Bleibt die Bestätigung aus, wird keine Menge verschoben. Andere Gewichtsanpassungen bleiben am jeweiligen Paket. Nach einem Abbruch kann die Vorgabe bereits zurückgesetzt sein.
+
 ## Gewichtsanpassungen ab 1.2.0
 
-PlentyONE unterscheidet Artikelgewicht, Verpackung und eine positive oder negative Gewichtsanpassung (`extraWeight`). Die Anpassung verbleibt einmal am ursprünglichen Paket. Der Prüflauf nennt ihre Höhe in Gramm. Numerische Nullwerte wie `0.00` sperren die Verarbeitung nicht.
+PlentyONE unterscheidet Artikelgewicht, Verpackung und eine positive oder negative Gewichtsanpassung (`extraWeight`). Abgesehen von der oben beschriebenen Vorgabe verbleibt die Anpassung einmal am ursprünglichen Paket. Der Prüflauf nennt ihre Höhe in Gramm. Numerische Nullwerte wie `0.00` sperren die Verarbeitung nicht.
 
 Die Aktion verwendet bei vorhandenem Artikelgewicht die Differenz aus Gesamtgewicht, Artikelgewicht und Anpassung als Verpackungsgewicht des bestehenden Pakets. Sonst verwendet sie das hinterlegte individuelle Gewicht der Paketvorlage, bei fehlender Angabe 0 g. Neue Pakete erhalten das Verpackungsgewicht ihrer Vorlage. Für die Aufteilung eines bereits befüllten Pakets werden die Zielpakete zunächst ohne manuell vorgegebenes Warengewicht angelegt. Nach der Zuordnung kontrolliert das Plugin die Gewichte erneut. Geschlossene Pakete und vorhandene Labels bleiben geschützt.
 
@@ -49,7 +57,7 @@ Die Aktion verwendet bei vorhandenem Artikelgewicht die Differenz aus Gesamtgewi
 - **60 kg Ware, zwei Pakete, 150 g Anpassung, 0 g Verpackung, 30.000 g Gesamtlimit.** Die Aktion stoppt vor der Aufteilung. Das erste Paket würde 30.150 g wiegen. Die Aktion erhöht das Limit und die Paketanzahl nicht selbstständig.
 - **Separates Gesamtlimit.** Falls der Tarif beispielsweise 31.500 g zulässt, kann das Warenlimit auf 30.000 g bleiben. 60 kg ergeben weiterhin zwei Warenanteile zu je 30 kg. Verpackung und Anpassung zählen beim Abgleich mit den 31.500 g mit.
 
-Vor der ersten Verwendung den Prüflauf ausführen und die Paketgewichte mit dem Versand-Center abgleichen. Warengewicht und Verpackung dürfen in den Stammdaten nicht doppelt enthalten sein. Bei einem Fehler nach einem Schreibzugriff zuerst die Paketdaten prüfen. Eine Änderung der gespeicherten Anpassung während der Verarbeitung stoppt die Übergabe an den nächsten Schritt.
+Vor der ersten Verwendung den Prüflauf ausführen und die Paketgewichte mit dem Versand-Center abgleichen. Warengewicht und Verpackung dürfen in den Stammdaten nicht doppelt enthalten sein. Bei einem Fehler nach einem Schreibzugriff zuerst die Paketdaten prüfen. Eine unerwartete Änderung der gespeicherten Anpassung während der Verarbeitung stoppt die Übergabe an den nächsten Schritt.
 
 ## Wie die Aktion rechnet
 
@@ -75,7 +83,7 @@ Die Aktion legt zunächst fehlende Zielpakete an und prüft den Paketinhalt erne
 
 Nur Kundenaufträge ohne untergeordnete Lieferaufträge sowie Lieferaufträge mit vollständigem Bundle-Bezug werden für Bundle-Änderungen akzeptiert. Aufträge mit Abschluss- oder Löschdatum werden angehalten. Den Flow auf versandbereite Aufträge beschränken, insbesondere stornierte Aufträge und konkurrierende Versandabläufe ausschließen.
 
-Ein einzelnes offenes, unbefülltes Paket kann ein neues Gewicht erhalten. Das gilt auch bei zuvor manuell eingetragenem Gewicht. Fehlende Pakete werden ergänzt. Passende Pakete bleiben erhalten. Es gibt keine Löschfunktion. Überzählige Pakete, mehrere bereits vorhandene Pakete mit unpassenden Gewichten, geschlossene Pakete, Paletten, Sendungsnummern und vorhandene Labeldaten führen zum Stopp. Im Schreibmodus bleiben Pakete mit Inhalt ohne aktivierte Aufteilungsoption gesperrt. Die Option greift ausschließlich bei bereits vorhandenen Inhalten.
+Ein einzelnes offenes, unbefülltes Paket kann ein neues Gewicht erhalten. Das gilt auch bei zuvor manuell eingetragenem Gewicht. Fehlende Pakete werden ergänzt. Passende Pakete bleiben erhalten. Es gibt keine Löschfunktion. Überzählige Pakete, mehrere ausschließlich leere Pakete mit unpassenden Gewichten, geschlossene Pakete, Paletten, Sendungsnummern und vorhandene Labeldaten führen zum Stopp. Im Schreibmodus bleiben Pakete mit Inhalt ohne aktivierte Aufteilungsoption gesperrt. Die Option greift ausschließlich bei bereits vorhandenen Inhalten.
 
 Nach dem Schreiben gleicht die Aktion IDs, Anzahl und Gewichte erneut ab. Bei Fehlern den Eintrag in der Flow-Historie und das Versand-Center prüfen. Der betroffene Auftrag wird nicht weitergereicht. Einzelne Schreibvorgänge können bereits gespeichert sein. Ein erneuter Lauf kann fehlende Pakete ergänzen. Gleichzeitige Ausführungen für denselben Auftrag vermeiden. Die Schnittstelle stellt für diese Folge von Einzeloperationen keine hier verwendete Transaktion oder Sperre bereit.
 
@@ -95,6 +103,7 @@ Die lokalen Tests verwenden nachgebildete Plenty-Schnittstellen. Insbesondere da
 
 ## Quellen
 
+- [Paketinhaltsliste, Paket erstellen und Artikel verpacken](https://knowledge.plentyone.com/de-de/manual/main/fulfillment/paketinhaltsliste-testphase.html)
 - [Paketgewichte und Gewichtsanpassung](https://knowledge.plentyone.com/de-de/manual/main/fulfillment/paketgewichte.html)
 - [Flow-Aktionen und Flow-Historie](https://developers.plentymarkets.com/en-gb/developers/main/how-to-plenty-flow.html)
 - [Auftragspositionen und Bundle-Referenzen](https://developers.plentymarkets.com/en-gb/developers/main/rest-api-guides/order-data.html)
