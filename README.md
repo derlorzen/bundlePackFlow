@@ -1,4 +1,4 @@
-# BundlePackFlow 1.0.1
+# BundlePackFlow 1.0.2
 
 **PlentyONE Flow → Versandpakete aus Bundle-Köpfen setzen**
 
@@ -56,7 +56,9 @@ Nach dem Schreiben gleicht die Aktion IDs, Anzahl und Gewichte erneut ab. Bei Fe
 
 Zum Abschalten die Aktion aus dem Flow entfernen oder den Flow deaktivieren. Das Ausschalten des Schreibmodus aktiviert wieder den Prüflauf und stoppt die Weitergabe. Bereits gespeicherte Pakete bleiben erhalten.
 
-## Paketlisten ab Version 1.0.1
+## Paketlisten ab Version 1.0.2
+
+Die Aktion verarbeitet sowohl den von PlentyONE zurückgegebenen Laravel-Paginator als auch Paketlisten im Array-Format. Sie verwendet denselben Zugriff für das erste Einlesen und die Kontrolle nach dem Schreiben.
 
 Bei null gemeldeten Paketen kann die erste Seite leer sein, obwohl die Schnittstelle sie nicht als letzte Seite markiert. Die Aktion akzeptiert diesen Fall und liest bei mehreren Seiten auch die Folgepakete einschließlich ihrer Inhalte. Doppelte IDs, widersprüchliche Mengen oder unvollständige Antworten stoppen die Verarbeitung.
 

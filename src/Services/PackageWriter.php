@@ -105,12 +105,25 @@ class PackageWriter
         $last = null;
         for ($page = 1; $page <= 500; $page++) {
             $data = $repo->getOrderShippingPackagesPaginated($id, ['items'], $page, 1000, 'id', 'asc');
-            $wrapped = array_key_exists('entries', $data);
-            $rows = $wrapped ? $data['entries'] : $data;
-            $reported = $data['totalsCount'] ?? $data['totalCount'] ?? null;
-            $end = $data['lastPageNumber'] ?? null;
-            $flag = $data['isLastPage'] ?? null;
-            $pageNo = $data['page'] ?? $page;
+            // Plenty also returns a Laravel LengthAwarePaginator despite the documented array type.
+            // Read only the page items and counters, without serializing URLs or pagination links.
+            if (is_object($data)) {
+                $wrapped = true;
+                $rows = $data->items();
+                $reported = $data->total();
+                $end = $data->lastPage();
+                $flag = !$data->hasMorePages();
+                $pageNo = $data->currentPage();
+            } elseif (is_array($data)) {
+                $wrapped = array_key_exists('entries', $data) || array_key_exists('data', $data);
+                $rows = $wrapped ? ($data['entries'] ?? $data['data'] ?? null) : $data;
+                $reported = $data['totalsCount'] ?? $data['totalCount'] ?? $data['total'] ?? null;
+                $end = $data['lastPageNumber'] ?? $data['last_page'] ?? null;
+                $flag = $data['isLastPage'] ?? null;
+                $pageNo = $data['page'] ?? $data['current_page'] ?? $page;
+            } else {
+                throw new \RuntimeException('Paketliste auf Seite ' . $page . ' hat kein lesbares Format.');
+            }
             foreach ([$reported, $end, $pageNo] as $value) {
                 if ($value !== null && (!is_numeric($value) || (int) $value < 0 || (float) $value !== (float) (int) $value)) {
                     throw new \RuntimeException('Ungültige Seitenangaben der Paketliste auf Seite ' . $page . '.');
