@@ -10,20 +10,43 @@ class PackageWriter
 {
     private $templates = null;
 
-    public function apply(int $id, array $weights, $configured, bool $write, array $order, bool $split): string
+    public function apply(int $id, array $weights, $configured, bool $write, array $order, bool $split, int $max): string
     {
         $repo = pluginApp(OrderShippingPackageRepositoryContract::class);
         $packages = $this->read($repo, $id);
         $target = count($weights);
-        $summary = count($packages) . ' → ' . $target . ' Pakete (' . $this->describe($weights) . '). ';
+        $summary = count($packages) . ' → ' . $target . ' Pakete (Ware ' . $this->describe($weights) . '). ';
         if (count($packages) > $target) {
             throw new \RuntimeException($summary . 'Überzählige Pakete bitte manuell prüfen. Nichts gelöscht.');
         }
 
+        $weightPlan = pluginApp(PackageWeight::class);
+        $existing = [];
+        $this->loadTemplates();
+        foreach ($packages as $key => $p) {
+            $templateId = (int) ($p['packageId'] ?? 0);
+            if ($templateId > 0) {
+                $existing[$templateId] = true;
+            }
+            $packages[$key] = $weightPlan->measure($p, $this->tare($weightPlan, $templateId));
+            if ($p['extraWeight'] || $packages[$key]['tare']) {
+                $summary .= 'Paket ' . $key . ' mit ' . $packages[$key]['tare'] . ' g Verpackung und '
+                    . $p['extraWeight'] . ' g Anpassung. ';
+            }
+        }
+        try {
+            $template = $target > count($packages) ? $this->resolveTemplate($configured, $existing) : 0;
+        } catch (\Throwable $e) {
+            throw new \RuntimeException($summary . $e->getMessage());
+        }
+        $newTare = $this->tare($weightPlan, $template);
+        if ($newTare > 0) {
+            $summary .= 'Neue Verpackung je ' . $newTare . ' g. ';
+        }
         foreach ($packages as $package) {
             if (!empty($package['items'])) {
                 $service = pluginApp(PackedBundle::class);
-                $plan = $service->plan($packages, $weights, $order);
+                $plan = $service->plan($packages, $weights, $order, $max, $newTare);
                 $summary .= $plan['summary'];
                 if ($write && !$split) {
                     throw new \RuntimeException($summary . 'Zum Verteilen „Offene Paketinhalte aufteilen“ aktivieren.');
@@ -34,7 +57,7 @@ class PackageWriter
                 if (!$write) {
                     return $summary . 'Keine Änderung. Aufteilung ' . ($split ? 'aktiv.' : 'deaktiviert.');
                 }
-                return $summary . $this->distribute($repo, $service, $id, $packages, $plan, $configured);
+                return $summary . $this->distribute($repo, $service, $id, $packages, $plan, $template, $newTare, $max);
             }
         }
 
@@ -44,17 +67,21 @@ class PackageWriter
             $remaining[$grams][] = $index;
         }
         $mismatch = [];
-        $existing = [];
         foreach ($packages as $package) {
-            $grams = (int) ($package['weight'] ?? 0);
+            $grams = $package['goods'];
+            // An empty package can store its manually set total entirely as an adjustment.
+            // If that total already matches a planned parcel, keep the record unchanged.
+            if ($grams === 0 && $package['extraWeight'] > 0 && isset($package['itemsWeight'])
+                && (int) $package['itemsWeight'] === 0 && !empty($remaining[$package['extraWeight']])) {
+                $grams = $package['extraWeight'];
+                $package['offset'] = $package['tare'];
+            }
             if (!empty($remaining[$grams])) {
+                $weightPlan->check($grams, $package['offset'], $max, 'Paket ' . $package['id']);
                 $index = array_pop($remaining[$grams]);
                 unset($weights[$index]);
             } else {
                 $mismatch[] = $package;
-            }
-            if (($package['packageId'] ?? 0) > 0) {
-                $existing[(int) $package['packageId']] = true;
             }
         }
         if (!$weights) {
@@ -65,13 +92,15 @@ class PackageWriter
         }
 
         $planned = array_values($weights);
-        $template = 0;
-        if ($target > count($packages)) {
-            try {
-                $template = $this->resolveTemplate($configured, $existing);
-            } catch (\Throwable $e) {
-                throw new \RuntimeException($summary . $e->getMessage());
-            }
+        $sourceGross = null;
+        if ($mismatch) {
+            $pos = $weightPlan->choose($planned, 1, $mismatch[0], $max, $newTare);
+            $sourceGross = $planned[$pos] + $mismatch[0]['offset'];
+            unset($planned[$pos]);
+            $summary .= 'Paket ' . $mismatch[0]['id'] . ' erhält ' . $sourceGross . ' g gesamt. ';
+        }
+        foreach ($planned as $pos => $grams) {
+            $planned[$pos] = $weightPlan->check($grams, $newTare, $max, 'Neues Paket');
         }
         if (!$write) {
             return $summary . ($template ? 'Versandpaket-ID ' . $template . '. ' : '') . 'Keine Änderung.';
@@ -82,30 +111,29 @@ class PackageWriter
         foreach ($packages as $p) {
             $expected[(int) $p['id']] = (int) ($p['weight'] ?? 0);
         }
-        $offset = 0;
         if ($mismatch) {
             $packageId = (int) $mismatch[0]['id'];
-            $repo->updateOrderShippingPackage($packageId, ['weight' => $planned[0]]);
-            $expected[$packageId] = $planned[0];
-            $offset = 1;
+            $repo->updateOrderShippingPackage($packageId, ['weight' => $sourceGross]);
+            $expected[$packageId] = $sourceGross;
         }
-        for ($i = $offset; $i < count($planned); $i++) {
+        foreach ($planned as $grams) {
             $created = $repo->createOrderShippingPackage($id, [
                 'packageId' => $template,
-                'weight' => $planned[$i],
+                'weight' => $grams,
                 'packageType' => 26
             ]);
             $newId = (int) ($created->id ?? 0);
             if ($newId < 1 || isset($expected[$newId])) {
                 throw new \RuntimeException('Keine eindeutige Paket-ID nach dem Anlegen. Versand-Center prüfen.');
             }
-            $expected[$newId] = $planned[$i];
+            $expected[$newId] = $grams;
         }
         try {
             $after = $this->read($repo, $id);
         } catch (\Throwable $e) {
             throw new \RuntimeException('Kontrolllesung nach dem Schreiben fehlgeschlagen. ' . $e->getMessage());
         }
+        $this->checkAdjustments($packages, $after);
         if (count($after) !== $target) {
             throw new \RuntimeException('Kontrolllesung weicht ab. Erwartet ' . $target . ', gefunden ' . count($after) . '.');
         }
@@ -121,7 +149,7 @@ class PackageWriter
     }
 
     private function distribute(OrderShippingPackageRepositoryContract $repo, PackedBundle $service, int $id,
-        array $packages, array $plan, $configured): string
+        array $packages, array $plan, int $template, int $newTare, int $max): string
     {
         $items = pluginApp(OrderShippingPackageItemsRepositoryContract::class);
         $source = $plan['source'];
@@ -129,31 +157,35 @@ class PackageWriter
         $unit = $plan['unit'];
         $moves = $plan['moves'];
         $expected = $plan['expected'];
-        $template = (int) ($packages[$source]['packageId'] ?? 0);
-        if ($plan['new']) {
-            $template = $this->resolveTemplate($configured, $template > 0 ? [$template => true] : []);
+        $offsets = [];
+        foreach ($packages as $key => $package) {
+            $offsets[$key] = $package['offset'];
         }
         // Reserve empty destinations before touching the original package assignment.
         foreach ($plan['new'] as $quantity) {
             $created = $repo->createOrderShippingPackage($id, [
-                'packageId' => $template, 'weight' => $quantity * $unit, 'packageType' => 26
+                'packageId' => $template, 'packageType' => 26
             ]);
             $key = (int) ($created->id ?? 0);
             if ($key < 1 || isset($packages[$key]) || isset($moves[$key])) {
                 throw new \RuntimeException('Neues Zielpaket ohne eindeutige ID. Quellmenge unverändert.');
             }
             $moves[$key] = $quantity;
+            $offsets[$key] = $newTare;
         }
         $before = $this->read($repo, $id);
+        $this->checkAdjustments($packages, $before);
         if (count($before) !== count($expected) + count($moves)
             || array_diff_key($expected + $moves, $before)
             || $service->contents($before, $original['variationId']) !== $plan['packed']) {
             throw new \RuntimeException('Paketinhalt hat sich vor der Aufteilung geändert. Quellmenge unverändert.');
         }
+        $weightPlan = pluginApp(PackageWeight::class);
         foreach ($moves as $key => $qty) {
-            if ((int) ($before[$key]['weight'] ?? 0) !== $qty * $unit) {
-                throw new \RuntimeException('Gewicht von Zielpaket ' . $key . ' weicht ab. Quellmenge unverändert.');
+            if (!isset($packages[$key])) {
+                $offsets[$key] += $before[$key]['extraWeight'];
             }
+            $weightPlan->check($qty * $unit, $offsets[$key], $max, 'Zielpaket ' . $key);
         }
         $remaining = $original['itemQuantity'];
         try {
@@ -176,24 +208,40 @@ class PackageWriter
             throw new \RuntimeException('Aufteilung bei Paket ' . $key . ' gestoppt. ' . $status . ' ' . $e->getMessage());
         }
 
+        $this->checkAdjustments($before, $after);
         $changed = false;
         foreach ($expected as $key => $qty) {
-            $grams = $qty * $unit;
+            $grams = $qty * $unit + $offsets[$key];
             if ((int) ($after[$key]['weight'] ?? 0) !== $grams) {
+                if ((int) ($after[$key]['itemsWeight'] ?? 0) === $qty * $unit) {
+                    throw new \RuntimeException('Paket ' . $key . ' hat nach der Aufteilung ' . $after[$key]['weight']
+                        . ' g statt ' . $grams . ' g. Verpackungsgewicht prüfen.');
+                }
                 $repo->updateOrderShippingPackage($key, ['weight' => $grams]);
                 $changed = true;
             }
         }
         if ($changed) {
             $after = $this->read($repo, $id);
+            $this->checkAdjustments($before, $after);
             $this->verifyContents($service, $after, $original, $expected);
         }
         foreach ($expected as $key => $qty) {
-            if ((int) ($after[$key]['weight'] ?? 0) !== $qty * $unit) {
+            if ((int) ($after[$key]['weight'] ?? 0) !== $qty * $unit + $offsets[$key]) {
                 throw new \RuntimeException('Gewicht nach Aufteilung in Paket ' . $key . ' prüfen.');
             }
         }
         return 'Paketinhalte und Gewichte geprüft.';
+    }
+
+    private function checkAdjustments(array $before, array $after): void
+    {
+        foreach ($before as $id => $p) {
+            if (!isset($after[$id]) || $p['extraWeight'] !== $after[$id]['extraWeight']) {
+                throw new \RuntimeException('Paket ' . $id . ' fehlt oder die Gewichtsanpassung hat sich geändert. Vorher '
+                    . $p['extraWeight'] . ' g, jetzt ' . ($after[$id]['extraWeight'] ?? '?') . ' g. Versand-Center prüfen.');
+            }
+        }
     }
 
     private function verifyContents(PackedBundle $service, array $packages, array $original, array $expected): void
@@ -259,6 +307,7 @@ class PackageWriter
 
     private function read(OrderShippingPackageRepositoryContract $repo, int $id): array
     {
+        $weightPlan = pluginApp(PackageWeight::class);
         $result = [];
         $total = null;
         $last = null;
@@ -342,11 +391,12 @@ class PackageWriter
                     $p['items'] = [$p['items']];
                 }
                 foreach (['isClosed', 'packageNumber', 'labelPath', 'labelBase64', 'exportLabelBase64',
-                    'returnPackageNumber', 'palletId', 'packageSscc', 'mrn', 'atlasRegistration', 'extraWeight'] as $field) {
+                    'returnPackageNumber', 'palletId', 'packageSscc', 'mrn', 'atlasRegistration'] as $field) {
                     if (!empty($p[$field])) {
                         throw new \RuntimeException('Paket ' . $key . ' ist geschützt (' . $field . '). Versand-Center prüfen.');
                     }
                 }
+                $p['extraWeight'] = $weightPlan->grams($p['extraWeight'] ?? 0, 'Anpassung von Paket ' . $key);
                 $result[$key] = $p;
             }
 
@@ -364,6 +414,30 @@ class PackageWriter
         throw new \RuntimeException('Paketliste überschreitet die Abrufgrenze.');
     }
 
+    private function tare(PackageWeight $weightPlan, int $template): int
+    {
+        $grams = $weightPlan->grams($this->templates[$template] ?? 0, 'Verpackungsgewicht der Vorlage ' . $template);
+        if ($grams < 0) {
+            throw new \RuntimeException('Negatives Verpackungsgewicht der Vorlage ' . $template . '.');
+        }
+        return $grams;
+    }
+
+    private function loadTemplates(): void
+    {
+        if ($this->templates === null) {
+            $types = pluginApp(ShippingPackageTypeRepositoryContract::class)->listShippingPackageTypes();
+            $templates = [];
+            foreach ($types as $model) {
+                $type = is_array($model) ? $model : $model->toArray();
+                if (($type['id'] ?? 0) > 0) {
+                    $templates[(int) $type['id']] = $type['individualWeight'] ?? 0;
+                }
+            }
+            $this->templates = $templates;
+        }
+    }
+
     private function resolveTemplate($configured, array $existing): int
     {
         if (!is_numeric($configured) || $configured < 0 || (float) $configured !== (float) (int) $configured) {
@@ -372,17 +446,6 @@ class PackageWriter
         $id = (int) $configured;
         if (!$id && count($existing) === 1) {
             return array_keys($existing)[0];
-        }
-        if ($this->templates === null) {
-            $types = pluginApp(ShippingPackageTypeRepositoryContract::class)->listShippingPackageTypes();
-            $templates = [];
-            foreach ($types as $model) {
-                $type = is_array($model) ? $model : $model->toArray();
-                if (($type['id'] ?? 0) > 0) {
-                    $templates[(int) $type['id']] = true;
-                }
-            }
-            $this->templates = $templates;
         }
         if (!$id && count($this->templates) === 1) {
             return array_keys($this->templates)[0];

@@ -5,8 +5,9 @@ namespace BundlePackFlow\Services;
 /** Plan a split only for one fully assigned, homogeneous bundle component. */
 class PackedBundle
 {
-    public function plan(array $packages, array $weights, array $order): array
+    public function plan(array $packages, array $weights, array $order, int $max, int $newTare): array
     {
+        $weightPlan = pluginApp(PackageWeight::class);
         $variation = 0;
         $total = 0;
         foreach ($order['orderItems'] ?? [] as $line) {
@@ -48,6 +49,7 @@ class PackedBundle
         $expected = [];
         $empty = [];
         $source = null;
+        $unweighed = false;
         foreach ($packages as $key => $p) {
             if (!isset($packed[$key])) {
                 $empty[] = $key;
@@ -55,7 +57,9 @@ class PackedBundle
             }
             $qty = $packed[$key]['itemQuantity'];
             $match = array_search($qty, $remaining, true);
-            if ($match !== false && (int) ($p['weight'] ?? 0) === $qty * $unit) {
+            if ($match !== false && ($p['goods'] === $qty * $unit || $p['goods'] === 0)) {
+                $unweighed = $unweighed || $p['goods'] === 0;
+                $weightPlan->check($qty * $unit, $p['offset'], $max, 'Paket ' . $key);
                 unset($remaining[$match]);
                 $expected[$key] = $qty;
             } elseif ($source === null) {
@@ -66,29 +70,48 @@ class PackedBundle
         }
         $summary = 'Variante ' . $variation . ', ' . $total . ' Stück, Zielmengen ' . implode(' + ', $targets) . '. ';
         if (!$remaining && !$empty && $source === null) {
+            if ($unweighed) {
+                throw new \RuntimeException('Pakete vollständig befüllt, aber Gewicht fehlt. Versand-Center prüfen.');
+            }
             return ['done' => true, 'summary' => $summary];
         }
         if ($source === null || count($remaining) < 2 || count($empty) >= count($remaining)) {
             throw new \RuntimeException($summary . 'Keine eindeutige Aufteilung der vorhandenen Pakete möglich.');
         }
         $remaining = array_values($remaining);
-        $expected[$source] = array_shift($remaining);
         $moves = [];
+        $reserved = [];
         // Reuse only empty packages already sized for an outstanding target.
         foreach ($empty as $key) {
-            $weight = (int) ($packages[$key]['weight'] ?? 0);
+            $weight = $packages[$key]['goods'];
             $pos = $weight % $unit === 0 ? array_search((int) ($weight / $unit), $remaining, true) : false;
-            if ($pos === false) {
+            if ($weight === 0 && !$packages[$key]['extraWeight']) {
+                // A failed attempt can leave a newly reserved, still unweighed destination.
+                $reserved[] = $key;
+                continue;
+            }
+            if ($pos === false || $pos === null) {
                 throw new \RuntimeException('Vorhandenes leeres Paket ' . $key . ' passt nicht zum Plan.');
             }
+            $weightPlan->check($remaining[$pos] * $unit, $packages[$key]['offset'], $max, 'Paket ' . $key);
             $moves[$key] = $remaining[$pos];
             unset($remaining[$pos]);
+        }
+        $remaining = array_values($remaining);
+        $pos = $weightPlan->choose($remaining, $unit, $packages[$source], $max, $newTare);
+        $expected[$source] = $remaining[$pos];
+        unset($remaining[$pos]);
+        $remaining = array_values($remaining);
+        foreach ($reserved as $i => $key) {
+            $moves[$key] = $remaining[$i];
+            $weightPlan->check($moves[$key] * $unit, $packages[$key]['offset'], $max, 'Paket ' . $key);
+            unset($remaining[$i]);
         }
         if ($packed[$source]['itemQuantity'] !== $expected[$source] + array_sum($moves) + array_sum($remaining)) {
             throw new \RuntimeException('Mengenprüfung vor der Aufteilung fehlgeschlagen.');
         }
         return [
-            'done' => false, 'summary' => $summary . 'Paket ' . $source . ' bleibt erhalten. ',
+            'done' => false, 'summary' => $summary . 'Paket ' . $source . ' behält ' . $expected[$source] . ' Stück mit ' . ($expected[$source] * $unit + $packages[$source]['offset']) . ' g gesamt. ',
             'source' => $source, 'packed' => $packed, 'unit' => $unit, 'expected' => $expected,
             'moves' => $moves, 'new' => array_values($remaining)
         ];

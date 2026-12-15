@@ -64,6 +64,7 @@ class PreparePackages extends PluginFlowStepActionDefinition
         $split = in_array($config->get('BundlePackFlow.shipping.split', false), [true, 1, '1', 'true'], true);
         $template = $config->get('BundlePackFlow.shipping.packageId', 0);
         $grams = $config->get('BundlePackFlow.shipping.maxGrams', 30000);
+        $grossLimit = $config->get('BundlePackFlow.shipping.grossGrams', 0);
         $limit = $config->get('BundlePackFlow.shipping.limit', 100);
         $orders = pluginApp(OrderRepositoryContract::class);
         $planner = pluginApp(PackagePlanner::class);
@@ -93,7 +94,11 @@ class PreparePackages extends PluginFlowStepActionDefinition
                 $plan = $planner->plan($orderData, $grams, $limit, $cache);
                 $message = 'Keine Bundle-Positionen. Auftrag unverändert.';
                 if ($plan) {
-                    $message = $writer->apply($id, $plan, $template, $write, $orderData, $split);
+                    if (!is_numeric($grossLimit) || (int) $grossLimit < 0 || (float) $grossLimit !== (float) (int) $grossLimit) {
+                        throw new \RuntimeException('Gesamtgewichtslimit in ganzen Gramm ab 0 konfigurieren.');
+                    }
+                    $max = (int) $grossLimit > 0 ? (int) $grossLimit : (int) $grams;
+                    $message = $writer->apply($id, $plan, $template, $write, $orderData, $split, $max);
                 }
                 $this->writeHistoryInfo($flow, $workflow, ($write ? '' : 'Prüflauf · ') . $message, ['orderId' => $id]);
                 if ($write) {

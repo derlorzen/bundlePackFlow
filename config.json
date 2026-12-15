@@ -24,6 +24,11 @@
           "label": "Config.maxGrams",
           "options": {"defaultValue": 30000, "tooltip": "Config.maxGramsTip"}
         },
+        "shipping.grossGrams": {
+          "type": "inputNumber",
+          "label": "Config.grossGrams",
+          "options": {"defaultValue": 0, "tooltip": "Config.grossGramsTip"}
+        },
         "shipping.limit": {
           "type": "inputNumber",
           "label": "Config.limit",
