@@ -7,7 +7,7 @@ use Plenty\Modules\Item\Variation\Contracts\VariationRepositoryContract;
 class PackagePlanner
 {
     /** Plan weights and retain the originating order lines for packed mixed orders. Cache lives for a single Flow invocation. */
-    public function plan(array $order, $grams, $limit, array &$cache): array
+    public function plan(array $order, $grams, $limit, array &$cache, string $singleBundleIds = ''): array
     {
         if (empty($order['orderItems']) || !is_array($order['orderItems'])) {
             throw new \RuntimeException('Auftragspositionen fehlen.');
@@ -23,8 +23,8 @@ class PackagePlanner
         if (!$hasBundle) {
             return [];
         }
-        if (!in_array((int) ($order['typeId'] ?? 0), [1, 2], true) || !empty($order['hasDeliveryOrders'])) {
-            throw new \RuntimeException('Nur Kundenaufträge ohne Lieferaufträge oder eigenständige Lieferaufträge zulässig.');
+        if (!in_array((int) ($order['typeId'] ?? 0), [1, 2, 5], true) || !empty($order['hasDeliveryOrders'])) {
+            throw new \RuntimeException('Nur Aufträge, Lieferaufträge und Gewährleistungen ohne untergeordnete Lieferaufträge zulässig.');
         }
         foreach ($order['dates'] ?? [] as $date) {
             if (in_array((int) $date['typeId'], [1, 5], true) && !empty($date['date'])) {
@@ -88,6 +88,24 @@ class PackagePlanner
 
         $mixed = $mixed || (count($heads) > 1 && count($componentIds) > 1);
         $this->loadVariations($needed, $cache);
+        $singleBundles = [];
+        if (trim($singleBundleIds) !== '') {
+            foreach (explode(',', $singleBundleIds) as $entry) {
+                $entry = trim($entry);
+                if ((int) $entry < 1 || (string) (int) $entry !== $entry) {
+                    throw new \RuntimeException('Bei „Einzelversand für Bundle-Köpfe“ nur Varianten-IDs mit Komma trennen.');
+                }
+                $singleBundles[(int) $entry] = true;
+            }
+        }
+        // Verify zero or missing head counts once per variation and Flow invocation.
+        foreach (array_keys($heads) as $id) {
+            $vid = (int) $lines[$id]['itemVariationId'];
+            $reported = $cache[$vid]['packingUnits'] ?? null;
+            if (empty($cache[$vid]['checked']) && ($reported === null || (is_numeric($reported) && (float) $reported === 0.0))) {
+                $cache[$vid] = $this->checkHead($vid, $cache[$vid]);
+            }
+        }
         $fallback = [];
         foreach ($children as $id => $parts) {
             if (($cache[$lines[$id]['itemVariationId']]['weightG'] ?? 0) > 0) {
@@ -103,10 +121,17 @@ class PackagePlanner
         $groups = [];
         $pooled = 0;
         $pooledIds = [];
+        $poolDetails = [];
+        $headDetails = [];
         foreach ($lines as $id => $item) {
             $vid = (int) $item['itemVariationId'];
             $v = $cache[$vid];
             $units = $this->integer($v['packingUnits'] ?? null, 'Packstück (Anzahl) der Variante ' . $vid, 0);
+            $single = isset($heads[$id], $singleBundles[$vid]) && $units === 0
+                && is_numeric($v['batchCount'] ?? null);
+            if ($single) {
+                $units = 1;
+            }
             $qty = $this->integer($item['quantity'] ?? null, 'Menge an Position ' . $id, 1);
             $gross = $v['weightG'] ?? 0;
             if ($gross <= 0 && isset($children[$id])) {
@@ -124,6 +149,17 @@ class PackagePlanner
                 $gross = round($sum / $qty, 6);
             }
             $gross = $this->integer($gross, 'Bruttogewicht in g der Variante ' . $vid, 1);
+            $detail = (isset($heads[$id]) ? 'Kopf ' : 'Variante ') . $vid . ' (' . $qty . ' × ' . $gross . ' g, '
+                . 'Packstücke ' . $units;
+            if (isset($heads[$id])) {
+                if (!empty($v['checked'])) {
+                    $detail .= ', Sammelabfrage ' . $v['batchCount'] . ', Einzelabfrage ' . $v['packingUnits'];
+                }
+                if ($single) {
+                    $detail .= ', Einzelversand laut Konfiguration';
+                }
+                $headDetails[] = $detail . ')';
+            }
             if ($mixed) {
                 // A component contributes physical stock only through its parent.
                 $groups[] = ['id' => $id, 'rows' => $children[$id] ?? [$item],
@@ -131,6 +167,7 @@ class PackagePlanner
             }
             if ($units === 0) {
                 $pooledIds[] = $id;
+                $poolDetails[] = $detail . ')';
                 $pooled += $gross * $qty;
                 continue;
             }
@@ -152,12 +189,34 @@ class PackagePlanner
             }
         }
         if ($pooled > 0) {
-            if ($pooled > $max || count($weights) >= $limit) {
-                throw new \RuntimeException('Sammelpaket überschreitet das Limit. Packstück (Anzahl) 0 an den Varianten prüfen.');
+            $details = implode(', ', array_slice($poolDetails, 0, 5));
+            if (count($poolDetails) > 5) {
+                $details .= ' und ' . (count($poolDetails) - 5) . ' weitere Positionen';
+            }
+            if ($pooled > $max) {
+                throw new \RuntimeException('Sammelpaket mit ' . $pooled . ' g überschreitet das Warenlimit von '
+                    . $max . ' g. ' . $details . '.');
+            }
+            if (count($weights) >= $limit) {
+                throw new \RuntimeException('Paketlimit ' . $limit . ' erreicht. Mit Sammelpaket wären es '
+                    . (count($weights) + 1) . ' Pakete. ' . $details . '.');
             }
             $weights[] = $pooled;
         }
-        return ['weights' => $weights, 'groups' => $groups, 'pooled' => $pooledIds];
+        return ['weights' => $weights, 'groups' => $groups, 'pooled' => $pooledIds,
+            'heads' => implode(', ', array_slice($headDetails, 0, 5))];
+    }
+
+    private function checkHead(int $vid, array $batch): array
+    {
+        $model = pluginApp(VariationRepositoryContract::class)->findById($vid);
+        $detail = is_object($model) ? $model->toArray() : $model;
+        if ((int) ($detail['id'] ?? 0) !== $vid) {
+            throw new \RuntimeException('Einzelabfrage für Bundle-Kopf ' . $vid . ' nicht eindeutig.');
+        }
+        $units = $this->integer($detail['packingUnits'] ?? null, 'Packstück (Anzahl) des Bundle-Kopfs ' . $vid, 0);
+        return ['packingUnits' => $units, 'weightG' => $detail['weightG'] ?? $batch['weightG'],
+            'checked' => true, 'batchCount' => $batch['packingUnits'] ?? 'fehlt'];
     }
 
     private function integer($value, string $field, int $min): int

@@ -14,6 +14,11 @@
           "label": "Config.split",
           "options": {"defaultValue": false, "tooltip": "Config.splitTip"}
         },
+        "shipping.singleBundleIds": {
+          "type": "inputText",
+          "label": "Config.singleBundleIds",
+          "options": {"defaultValue": "", "tooltip": "Config.singleBundleIdsTip"}
+        },
         "shipping.packageId": {
           "type": "inputNumber",
           "label": "Config.packageId",

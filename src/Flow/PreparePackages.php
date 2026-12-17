@@ -39,7 +39,7 @@ class PreparePackages extends PluginFlowStepActionDefinition
 
     public function getDescription(): string
     {
-        return 'Prüft die Packstückzahl der Bundle-Köpfe vor der Versandanmeldung. Im Prüflauf endet der Zweig hier.';
+        return 'Prüft Bundle-Köpfe in Aufträgen, Lieferaufträgen und Gewährleistungen vor der Versandanmeldung. Im Prüflauf endet der Zweig hier.';
     }
 
     public function getTooltip(): string
@@ -66,6 +66,7 @@ class PreparePackages extends PluginFlowStepActionDefinition
         $grams = $config->get('BundlePackFlow.shipping.maxGrams', 30000);
         $grossLimit = $config->get('BundlePackFlow.shipping.grossGrams', 0);
         $limit = $config->get('BundlePackFlow.shipping.limit', 100);
+        $singleBundleIds = (string) $config->get('BundlePackFlow.shipping.singleBundleIds', '');
         $orders = pluginApp(OrderRepositoryContract::class);
         $planner = pluginApp(PackagePlanner::class);
         $writer = pluginApp(PackageWriter::class);
@@ -91,14 +92,16 @@ class PreparePackages extends PluginFlowStepActionDefinition
                     throw new \RuntimeException('Auftrag nicht gefunden.');
                 }
                 $orderData = $order->toArray();
-                $plan = $planner->plan($orderData, $grams, $limit, $cache);
+                $plan = $planner->plan($orderData, $grams, $limit, $cache, $singleBundleIds);
                 $message = 'Keine Bundle-Positionen. Auftrag unverändert.';
                 if ($plan) {
                     if (!is_numeric($grossLimit) || (int) $grossLimit < 0 || (float) $grossLimit !== (float) (int) $grossLimit) {
                         throw new \RuntimeException('Gesamtgewichtslimit in ganzen Gramm ab 0 konfigurieren.');
                     }
                     $max = (int) $grossLimit > 0 ? (int) $grossLimit : (int) $grams;
-                    $message = $writer->apply($id, $plan, $template, $write, $orderData, $split, $max);
+                    $message = ((int) $orderData['typeId'] === 5 ? 'Gewährleistung. ' : '')
+                        . $writer->apply($id, $plan, $template, $write, $orderData, $split, $max)
+                        . ' ' . $plan['heads'] . '.';
                 }
                 $this->writeHistoryInfo($flow, $workflow, ($write ? '' : 'Prüflauf · ') . $message, ['orderId' => $id]);
                 if ($write) {

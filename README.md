@@ -1,4 +1,4 @@
-# BundlePackFlow 1.3.0
+# BundlePackFlow 1.4.0
 
 **PlentyONE Flow → Versandpakete aus Bundle-Köpfen setzen**
 
@@ -14,10 +14,25 @@ Die Aktion bereitet die Versandpakete direkt am Auftrag vor. Das Versand-Center 
 6. Im Testsystem **Versandpakete schreiben und Auftrag weitergeben** aktivieren. Noch ohne nachgelagerten Versandschritt erneut ausführen. Im Versand-Center Anzahl, Bruttogewichte und Paketvorlagen kontrollieren. Die Aktion ein zweites Mal ausführen. Die Anzahl und IDs müssen gleich bleiben.
 7. Erst nach diesem Abgleich die Versandanmeldung im selben Zweig hinter die Aktion setzen. Über den Testzugang des konkreten Versanddienstleisters prüfen, ob er mehrere Pakete und je Paket ein Label im gewünschten Format unterstützt. Einen produktiven Labelkauf beim Test vermeiden.
 
+## Gewährleistungen und Prüfung der Packstückzahl ab 1.4.0
+
+Die Aktion verarbeitet Kundenaufträge (Typ 1), Lieferaufträge (Typ 2) und Gewährleistungen (Typ 5). Die Gewährleistung muss die Bundle-Positionen und deren Referenzen selbst enthalten. Nur ihre eigene Auftrags-ID, ihre Mengen und ihre Pakete werden verwendet. Der ursprüngliche Kaufauftrag bleibt unverändert. Ohne Bundle greift die Aktion wie bisher nicht ein.
+
+Bei **Auftrag erstellt** im Flow auch **Gewährleistung** als auslösenden Auftragstyp auswählen. Bei anderen Auslösern die Bedingungen und Filter für den Auftragstyp prüfen. Vor der Versandanmeldung einen Prüflauf mit der Gewährleistungs-ID durchführen.
+
+Für einen Bundle-Kopf mit dem Rückgabewert 0 oder fehlender Packstückzahl prüft die Aktion die Variante zusätzlich per Einzelabfrage. Diese Abfrage erfolgt je Kopfvariante höchstens einmal im Flow-Aufruf. Die Historie zeigt für bis zu fünf Köpfe die Varianten-ID, Menge, Gewicht und Packstückzahl an und nennt bei einer Einzelabfrage beide Rückgabewerte. Die Fehlermeldung unterscheidet ein zu hohes Sammelgewicht von einer zu großen Paketanzahl.
+
+**Kontrollbeispiel**
+
+Bei 5 gekauften Köpfen à 15 kg mit Packstückzahl 1 und 75 Bestandteilen à 1 kg entstehen fünf Pakete mit je 15 kg Ware. Wenn die Bestandteile bereits zusammen verpackt sind, verteilt die aktivierte Aufteilungsoption je 15 Stück auf jedes Paket.
+
+Falls beide Abfragen 0 melden, obwohl der Kopf einzeln versendet werden soll, kann unter **Einzelversand für Bundle-Köpfe** die Varianten-ID des Kopfs eingetragen werden. Die Einstellung gilt für alle Verwendungen im Plugin-Set. Vor dem Schreiben erneut den Prüflauf kontrollieren. Positive Packstückzahlen aus PlentyONE haben Vorrang. Unbestätigte oder fehlende Detaildaten lösen keine Ausnahme von der Sammelregel aus.
+
 ## Erwartete Ergebnisse
 
 | Bestellposition | Packstück (Anzahl) pro Kopf | Bruttogewicht je Kopf | Versandpakete im Auftrag |
 |---|---:|---:|---|
+| 5 × 15 kg | 1 | 15.000 g | 5 × 15 kg |
 | 1 × 60 kg | 2 | 60.000 g | 2 × 30 kg |
 | 1 × 40 kg | 2 | 40.000 g | 30 kg + 10 kg |
 | 8 × 5 kg | 1 | 5.000 g | 8 × 5 kg |
@@ -47,6 +62,7 @@ Bei bereits zugeordneten Artikeln muss **Offene Paketinhalte aufteilen** aktivie
 |---|---|---|
 | Schreibmodus | aus | Nur lesen, Plan protokollieren und Flow-Zweig beenden. Im Schreibmodus werden erfolgreiche Aufträge und Aufträge ohne Bundle weitergegeben. |
 | Offene Paketinhalte aufteilen | aus | Nur im Schreibmodus und nur für eindeutig zugeordnete Bundle-Bestandteile. Im Prüflauf ist der Plan unabhängig vom Schalter sichtbar. |
+| Einzelversand für Bundle-Köpfe | leer | Optionale kommagetrennte Varianten-IDs. Bei zweimal gemeldeter 0 für diesen Kopf ein Paket je bestellter Einheit. |
 | Versandpaket-ID | 0 | Bei 0 die eindeutige Vorlage der vorhandenen Pakete übernehmen, sonst die einzige eingerichtete Vorlage verwenden. Bei mehreren Vorlagen eine ID eintragen. Neue Pakete erhalten die Packstückart 26 (Paket). |
 | Höchstgewicht der Ware | 30.000 g | Steuert die Aufteilung der Varianten auf die vorgegebene Anzahl Pakete. |
 | Gesamtgewichtslimit | 0 | Bei 0 gilt das bisherige Limit auch inklusive Verpackung. Ein anderer Wert in Gramm begrenzt das Gesamtgewicht, ohne die Aufteilung der Ware zu verändern. Nur das für den Versandtarif bestätigte Limit eintragen. |
@@ -96,7 +112,7 @@ Die Aktion legt zunächst fehlende Zielpakete an und prüft den Paketinhalt erne
 
 ## Schutz und Fehlerbehandlung
 
-Nur Kundenaufträge ohne untergeordnete Lieferaufträge sowie Lieferaufträge mit vollständigem Bundle-Bezug werden für Bundle-Änderungen akzeptiert. Aufträge mit Abschluss- oder Löschdatum werden angehalten. Den Flow auf versandbereite Aufträge beschränken, insbesondere stornierte Aufträge und konkurrierende Versandabläufe ausschließen.
+Kundenaufträge, Lieferaufträge und Gewährleistungen benötigen einen vollständigen Bundle-Bezug und dürfen keine untergeordneten Lieferaufträge haben. Aufträge mit Abschluss- oder Löschdatum werden angehalten. Den Flow auf versandbereite Aufträge beschränken, insbesondere stornierte Aufträge und konkurrierende Versandabläufe ausschließen.
 
 Ein einzelnes offenes, unbefülltes Paket kann ein neues Gewicht erhalten. Das gilt auch bei zuvor manuell eingetragenem Gewicht. Fehlende Pakete werden ergänzt. Passende Pakete bleiben erhalten. Es gibt keine Löschfunktion. Überzählige Pakete, mehrere abweichende leere Pakete ohne eindeutige Zuordnung, geschlossene Pakete, Paletten, Sendungsnummern und vorhandene Labeldaten führen zum Stopp. Im Schreibmodus bleiben Pakete mit Inhalt ohne aktivierte Aufteilungsoption gesperrt. Die Option greift ausschließlich bei bereits vorhandenen Inhalten.
 
@@ -118,6 +134,8 @@ Die lokalen Tests verwenden nachgebildete Plenty-Schnittstellen. Insbesondere da
 
 ## Quellen
 
+- [Ereignisgesteuerte Flows und auslösende Auftragstypen](https://knowledge.plentyone.com/de-de/manual/main/automatisierung/plentyflow-studio-ereignisgesteuerten-flow-erstellen.html)
+- [Gewährleistungen in PlentyONE](https://knowledge.plentyone.com/de-de/manual/main/auftraege/order-type-warranty.html)
 - [Paketinhaltsliste, Paket erstellen und Artikel verpacken](https://knowledge.plentyone.com/de-de/manual/main/fulfillment/paketinhaltsliste-testphase.html)
 - [Paketgewichte und Gewichtsanpassung](https://knowledge.plentyone.com/de-de/manual/main/fulfillment/paketgewichte.html)
 - [Flow-Aktionen und Flow-Historie](https://developers.plentymarkets.com/en-gb/developers/main/how-to-plenty-flow.html)
